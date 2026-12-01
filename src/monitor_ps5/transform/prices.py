@@ -1,4 +1,4 @@
-"""Conversão de preços para centavos inteiros."""
+"""Conversão de preços: de texto/número para centavos inteiros, e de volta para exibir."""
 
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
@@ -39,3 +39,13 @@ def brl_to_cents(text: str) -> int:
     """
     text = text.replace("R$", "").replace(".", "").replace(",", ".").replace(" ", "")
     return to_cents(text)
+
+
+def cents_to_brl(cents: int) -> str:
+    """Formata centavos como preço brasileiro, para exibir: 349990 -> "R$ 3.499,90".
+
+    Só com inteiros (divmod), sem passar por float.
+    """
+    reais, centavos = divmod(cents, 100)
+    reais_com_milhar = f"{reais:,}".replace(",", ".")  # 3499 -> "3,499" -> "3.499"
+    return f"R$ {reais_com_milhar},{centavos:02d}"

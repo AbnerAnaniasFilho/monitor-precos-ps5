@@ -43,6 +43,9 @@ Dependências: `httpx`, `beautifulsoup4`, `lxml`, `SQLAlchemy`, `python-dotenv`,
   - `runs.status`: `running` → `ok` / `blocked` (403 ou robots.txt) / `error`. "Última coleta bem-sucedida" = maior `id` com `status = 'ok'` da loja.
   - `price_history` só recebe ofertas já classificadas (`model` obrigatório).
   - `settings` é chave-valor; upsert portátil (UPDATE, e INSERT se nenhuma linha mudou).
+- **Alerta:** `alerts/rules.py` tem a regra como função pura (`should_alert`, argumentos só por nome). `alerts/telegram.py` envia por POST direto na API (sem biblioteca) com `parse_mode=HTML` e `html.escape` no título e na URL. O alerta só deve ser registrado em `alerts_sent` **depois** do envio dar certo, para ser tentado de novo na próxima execução se falhar.
+- **Token do Telegram:** vai na URL da API. Erros do módulo nunca mostram a URL (`raise ... from None`). **Na etapa 5, o logging precisa silenciar o logger `httpx` (nível WARNING)**: no nível INFO ele registra a URL de cada requisição, com o token.
+- `scripts/telegram_check.py`: mostra o `chat_id` (se `TELEGRAM_CHAT_ID` estiver vazio) ou manda um alerta de exemplo.
 - **Agendamento:** GitHub Actions com cron `17 * * * *` (de hora em hora, fora do minuto 0, que é o mais congestionado). O banco fica na branch `dados`, sempre com um único commit (amend + force-push), e também vai como artefato com retenção de 7 dias, como backup.
 - **Mercado Livre:** o endpoint público `/sites/MLB/search` responde 403 (conferido em 30/11/2026). Usar os endpoints de catálogo (`/products/search`, `/products/{id}/items`) com token de aplicativo (client_credentials). A criação de app passa por análise do Mercado Livre: pedido enviado em 30/11/2026 (uso pessoal, só leitura), aguardando aprovação. Por isso a etapa 2 virou o KaBuM!.
 
@@ -78,7 +81,7 @@ monitor-precos-ps5/
 | 1 | Modelo `Offer`, conversão de preço, classificador + testes | feito |
 | 2 | Cliente HTTP (retry, robots.txt) + coletor KaBuM! + testes | feito |
 | 3 | Banco: schema + repositório + testes | feito |
-| 4 | Regra de alerta + Telegram + testes | |
+| 4 | Regra de alerta + Telegram + testes | feito |
 | 5 | Pipeline ponta a ponta + logging + CLI | |
 | 6 | Comando `/limite` no Telegram | |
 | 7 | GitHub Actions: CI + coleta agendada + branch `dados` | |

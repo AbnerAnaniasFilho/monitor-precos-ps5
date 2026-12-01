@@ -2,7 +2,7 @@ from decimal import Decimal
 
 import pytest
 
-from monitor_ps5.transform.prices import brl_to_cents, to_cents
+from monitor_ps5.transform.prices import brl_to_cents, cents_to_brl, to_cents
 
 # --- to_cents: valores que já chegam como número -------------------------------
 
@@ -53,3 +53,24 @@ def test_brl_to_cents_converte_formato_brasileiro(text, expected):
 def test_brl_to_cents_rejeita_texto_sem_preco(text):
     with pytest.raises(ValueError):
         brl_to_cents(text)
+
+
+# --- cents_to_brl: de volta para texto, para exibir no alerta -------------------
+
+
+@pytest.mark.parametrize(
+    ("cents", "expected"),
+    [
+        (349990, "R$ 3.499,90"),
+        (350000, "R$ 3.500,00"),
+        (99, "R$ 0,99"),
+        (123456789, "R$ 1.234.567,89"),
+    ],
+)
+def test_cents_to_brl_formata_no_padrao_brasileiro(cents, expected):
+    assert cents_to_brl(cents) == expected
+
+
+@pytest.mark.parametrize("cents", [99, 349990, 123456789])
+def test_cents_to_brl_e_o_inverso_de_brl_to_cents(cents):
+    assert brl_to_cents(cents_to_brl(cents)) == cents
