@@ -1,0 +1,22 @@
+# Segredos
+.env
+
+# Banco local (no GitHub ele vive na branch "dados", não no main)
+data/*.db
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# Ferramentas
+.pytest_cache/
+.ruff_cache/
+.vscode/
+
+# Logs e gráficos gerados
+logs/
+*.png
+!docs/*.png

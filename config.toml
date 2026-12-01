@@ -1,0 +1,27 @@
+# Configuração do monitor de preços do PS5.
+# Segredos (tokens, senhas) ficam no .env, nunca neste arquivo.
+
+[alert]
+# Valor máximo do TOTAL PARCELADO NO CARTÃO, em reais, para disparar o alerta.
+# Este é o valor padrão: dá para mudar pelo Telegram com /limite 3300
+# e voltar a este valor com /limite padrao.
+price_limit = 3500.00
+
+[collection]
+# Intervalo do modo local contínuo (python -m monitor_ps5 --loop).
+# No GitHub Actions o horário fica no workflow (.github/workflows/collect.yml),
+# porque o GitHub não lê este arquivo para agendar.
+interval_minutes = 60
+timeout_seconds = 15
+max_retries = 3
+delay_between_requests_seconds = 2
+
+# Abaixo deste preço a oferta é descartada: provavelmente é acessório
+# com título enganoso (ex.: "Capa para PS5 Slim").
+min_sane_price = 1500.00
+
+search_terms = ["playstation 5", "ps5"]
+
+# As lojas entram aqui conforme os coletores forem implementados, por exemplo:
+# [stores.mercado_livre]
+# enabled = true
