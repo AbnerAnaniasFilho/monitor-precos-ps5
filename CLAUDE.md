@@ -35,6 +35,7 @@ Dependências: `httpx`, `beautifulsoup4`, `lxml`, `SQLAlchemy`, `python-dotenv`;
 - **Extração:** um coletor por loja com interface comum; cada coletor roda isolado (a falha de uma loja não derruba as outras). Cliente HTTP compartilhado com User-Agent realista, timeout, retry com backoff exponencial só para erros temporários (timeout, 429, 5xx) e respeito ao robots.txt. 403 = bloqueio, não repetir.
 - **Parsing:** preferir dados estruturados da página (JSON-LD, `__NEXT_DATA__`) a seletores CSS.
 - **Dinheiro em centavos inteiros** (nunca float). Datas em UTC no banco.
+- **Classificador de títulos** (`transform/classifier.py`): rejeita por condição (usado, recondicionado, vitrine, importado), depois por tipo (é acessório quando uma palavra de acessório aparece antes de "console"/"PS5" no título), depois identifica o modelo. Slim sem "digital" no título = com leitor. Console novo sem modelo no título é **aceito** como `UNIDENTIFIED` (todos os modelos valem, descartar só perderia ofertas). O preço mínimo de sanidade do `config.toml` é a segunda linha de defesa contra acessórios.
 - **Carga:** SQLAlchemy Core (sem ORM), para trocar SQLite por Postgres só mudando a `DATABASE_URL`. Tabelas: `runs`, `price_history`, `alerts_sent`, `settings`.
 - **Agendamento:** GitHub Actions com cron `17 * * * *` (de hora em hora, fora do minuto 0, que é o mais congestionado). O banco fica na branch `dados`, sempre com um único commit (amend + force-push), e também vai como artefato com retenção de 7 dias, como backup.
 - **Mercado Livre:** o endpoint público `/sites/MLB/search` responde 403 (conferido em 30/11/2026). Usar os endpoints de catálogo (`/products/search`, `/products/{id}/items`) com token de aplicativo (client_credentials).
@@ -68,7 +69,7 @@ monitor-precos-ps5/
 | Etapa | Entrega | Status |
 |---|---|---|
 | 0 | Esqueleto: pyproject, config, ambiente, git | feito |
-| 1 | Modelo `Offer`, conversão de preço, classificador + testes | |
+| 1 | Modelo `Offer`, conversão de preço, classificador + testes | feito |
 | 2 | Coletor Mercado Livre (API de catálogo) + testes | |
 | 3 | Banco: schema + repositório + testes | |
 | 4 | Regra de alerta + Telegram + testes | |
