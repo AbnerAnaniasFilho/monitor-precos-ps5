@@ -16,20 +16,24 @@ def test_normalize_remove_acentos_simbolos_e_maiusculas():
         ("Console Sony PlayStation®5 Slim Edição Digital", ConsoleModel.SLIM_DIGITAL),
         ("PS5™ Slim Digital", ConsoleModel.SLIM_DIGITAL),
         ("Videogame Playstation5 Slim Digital Bundle Fortnite", ConsoleModel.SLIM_DIGITAL),
+        ("Console Sony PlayStation 5 Edição Digital Slim, SSD 825GB", ConsoleModel.SLIM_DIGITAL),
         # Slim com leitor: "leitor" aparece depois do PS5, então não é acessório
         ("PlayStation 5 Slim com Leitor de Disco 1TB", ConsoleModel.SLIM_DISC),
         ("Sony PlayStation 5 Slim CFI-2014 Standard", ConsoleModel.SLIM_DISC),
+        # Sem "slim" no título, mas 1 TB só existe no Slim
+        ("Console Sony PlayStation 5, Com Leitor de Discos, SSD 1TB", ConsoleModel.SLIM_DISC),
         # Pro
         ("Console PlayStation 5 Pro 2TB", ConsoleModel.PRO),
         ("Sony PS5 Pro CFI-7014", ConsoleModel.PRO),
-        # Original
-        ("Console PlayStation 5 825GB Edição Digital", ConsoleModel.ORIGINAL),
+        # Original: só dá para ter certeza pelo código CFI-1xxx
         ("Video Game Sony PlayStation 5 CFI-1214A", ConsoleModel.ORIGINAL),
         # Kits com jogo ou controle extra valem: o console vem primeiro no título
         ("Console PS5 Slim Mídia Física 1TB + 2 Jogos", ConsoleModel.SLIM_DISC),
         ("Kit Console PS5 Slim Digital + Controle DualSense Extra", ConsoleModel.SLIM_DIGITAL),
         # Console sem modelo no título: aceito, mas sem modelo definido
         ("Console PlayStation 5", ConsoleModel.UNIDENTIFIED),
+        # 825 GB existe no original e no Slim digital de 2025: não dá para saber qual é
+        ("Console PlayStation 5 825GB Edição Digital", ConsoleModel.UNIDENTIFIED),
     ],
 )
 def test_classify_aceita_consoles_novos(title, expected):
@@ -55,6 +59,8 @@ def test_classify_aceita_consoles_novos(title, expected):
         ("Suporte Vertical para PS5 Slim", RejectionReason.ACCESSORY),
         ("Capa Protetora Console PS5", RejectionReason.ACCESSORY),
         ("Headset Sem Fio Pulse 3D PS5", RejectionReason.ACCESSORY),
+        # Jogo: o PS5 só aparece no fim do título (caso real do KaBuM!)
+        ("Resident Evil Village Gold Edition Ps5", RejectionReason.ACCESSORY),
         ("Console Xbox Series X 1TB", RejectionReason.NOT_PS5),
         ("Console PlayStation 4 Slim 1TB", RejectionReason.NOT_PS5),
     ],

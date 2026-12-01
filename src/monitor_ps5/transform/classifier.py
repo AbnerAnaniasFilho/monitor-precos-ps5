@@ -19,7 +19,7 @@ class RejectionReason(StrEnum):
     REFURBISHED = "recondicionado"
     DISPLAY = "vitrine"
     IMPORTED = "importado"
-    ACCESSORY = "acessorio"
+    ACCESSORY = "acessorio"  # acessório, jogo ou outro produto que não é o console
     NOT_PS5 = "nao_e_ps5"
 
 
@@ -52,10 +52,12 @@ _CONDITION_RULES: list[tuple[RejectionReason, re.Pattern[str]]] = [
 
 # Passo 2: o título precisa citar o PS5...
 _MENTIONS_PS5 = re.compile(r"\b(playstation ?5|ps ?5)\b")
-# ...e o produto principal é o que aparece primeiro: em "Controle DualSense para PS5"
-# o controle vem antes do PS5 (acessório); em "Console PS5 Slim + Controle extra"
-# o console vem antes (kit válido).
+# ...e o produto principal é o que aparece primeiro no título:
+# - o console precisa estar nas 3 primeiras palavras ("Resident Evil Village PS5" é jogo);
+# - e antes de qualquer acessório: em "Controle DualSense para PS5" o controle vem
+#   primeiro (acessório); em "Console PS5 Slim + Controle extra", o console (kit válido).
 _CONSOLE_WORDS = re.compile(r"\b(console|video ?game|playstation ?5|ps ?5)\b")
+_MAX_WORDS_BEFORE_CONSOLE = 2
 _ACCESSORY_WORDS = re.compile(
     r"\b(controles?|dualsense|joystick|leitor|drive|base|suporte|dock|capa|case|skin"
     r"|adesivo|pelicula|tampa|cabo|carregador|fonte|headset|fone|pulse|jogos?|ssd|hd"
@@ -65,9 +67,12 @@ _ACCESSORY_WORDS = re.compile(
 # Passo 3: modelo. Os códigos CFI são o número de modelo da Sony
 # (CFI-1xxx = original, CFI-2xxx = Slim, CFI-7xxx = Pro).
 _PRO = re.compile(r"\bpro\b|\bcfi-?7\d{3}")
-_SLIM = re.compile(r"\bslim\b|\bcfi-?2\d{3}")
+# 1 TB indica Slim: o original só teve 825 GB, e o Pro tem 2 TB.
+_SLIM = re.compile(r"\bslim\b|\bcfi-?2\d{3}|\b1 ?tb\b")
 _DIGITAL = re.compile(r"\b(digital|sem leitor)\b")
-_ORIGINAL = re.compile(r"\b825 ?gb\b|\bcfi-?1\d{3}")
+# Só pelo código: 825 GB não serve, porque existe no original e também no Slim
+# digital lançado em 2025 (o próprio KaBuM! vende um "Edição Digital Slim, SSD 825GB").
+_ORIGINAL = re.compile(r"\bcfi-?1\d{3}")
 
 
 def normalize(title: str) -> str:
@@ -93,8 +98,10 @@ def classify(title: str) -> Classification:
     if not _MENTIONS_PS5.search(text):
         return Classification(rejection=RejectionReason.NOT_PS5)
     console = _CONSOLE_WORDS.search(text)
+    if console is None or len(text[: console.start()].split()) > _MAX_WORDS_BEFORE_CONSOLE:
+        return Classification(rejection=RejectionReason.ACCESSORY)
     accessory = _ACCESSORY_WORDS.search(text)
-    if accessory and (console is None or accessory.start() < console.start()):
+    if accessory and accessory.start() < console.start():
         return Classification(rejection=RejectionReason.ACCESSORY)
 
     return Classification(model=_detect_model(text))
