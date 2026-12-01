@@ -22,6 +22,10 @@ min_sane_price = 1500.00
 
 search_terms = ["playstation 5", "ps5"]
 
-# As lojas entram aqui conforme os coletores forem implementados, por exemplo:
-# [stores.mercado_livre]
-# enabled = true
+# Lojas. Cada coletor novo ganha uma seção aqui.
+
+[stores.kabum]
+enabled = true
+# Vendedores aceitos. O marketplace do KaBuM! tem outras lojas vendendo lá dentro;
+# por padrão só vale o próprio KaBuM!. Ex.: ["KaBuM!", "Magalu"]
+allowed_sellers = ["KaBuM!"]
