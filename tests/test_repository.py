@@ -1,0 +1,156 @@
+"""Testes do repositório com SQLite em memória: cada teste ganha um banco novo e vazio."""
+
+from datetime import UTC, datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from monitor_ps5.models import ConsoleModel, Offer, RunStatus
+from monitor_ps5.storage.repository import Repository, make_engine
+from monitor_ps5.storage.schema import price_history, runs
+
+AGORA = datetime(2026, 12, 1, 15, 0, tzinfo=UTC)
+
+
+@pytest.fixture
+def engine():
+    return make_engine("sqlite://")  # "sqlite://" sem caminho = banco só na memória
+
+
+@pytest.fixture
+def repo(engine) -> Repository:
+    repositorio = Repository(engine)
+    repositorio.create_schema()
+    return repositorio
+
+
+def criar_oferta(**alteracoes) -> Offer:
+    dados = {
+        "store": "kabum",
+        "store_product_id": "1050570",
+        "title": "Console Sony PlayStation 5 Edição Digital Slim",
+        "url": "https://www.kabum.com.br/produto/1050570/console",
+        "cash_price_cents": 437007,
+        "collected_at": AGORA,
+        "seller": "KaBuM!",
+        "installments": 10,
+        "installment_value_cents": 46990,
+        "installment_total_cents": 469900,
+        "interest_free": True,
+        "model": ConsoleModel.SLIM_DIGITAL,
+    }
+    return Offer(**(dados | alteracoes))
+
+
+def executar_coleta(repo: Repository, store: str, status: RunStatus) -> int:
+    run_id = repo.start_run(store, AGORA)
+    repo.finish_run(run_id, status, AGORA)
+    return run_id
+
+
+# --- Execuções -------------------------------------------------------------
+
+
+def test_execucao_comeca_como_running_e_termina_com_status(repo, engine):
+    run_id = repo.start_run("kabum", AGORA)
+    with engine.connect() as conn:
+        assert conn.execute(select(runs.c.status)).scalar() == "running"
+
+    repo.finish_run(run_id, RunStatus.BLOCKED, AGORA, error_message="HTTP 403")
+    with engine.connect() as conn:
+        linha = conn.execute(select(runs)).one()
+    assert linha.status == "blocked"
+    assert linha.error_message == "HTTP 403"
+
+
+def test_ultima_coleta_ok_pula_erros_bloqueios_e_outras_lojas(repo):
+    ok_antiga = executar_coleta(repo, "kabum", RunStatus.OK)
+    executar_coleta(repo, "kabum", RunStatus.BLOCKED)
+    executar_coleta(repo, "magalu", RunStatus.OK)
+    executar_coleta(repo, "kabum", RunStatus.ERROR)
+    atual = repo.start_run("kabum", AGORA)
+
+    assert repo.previous_successful_run_id("kabum", before_run_id=atual) == ok_antiga
+
+
+def test_primeira_coleta_nao_tem_anterior(repo):
+    atual = repo.start_run("kabum", AGORA)
+    assert repo.previous_successful_run_id("kabum", before_run_id=atual) is None
+
+
+# --- Histórico de preços ---------------------------------------------------
+
+
+def test_grava_ofertas_e_le_totais_da_execucao(repo):
+    run_id = repo.start_run("kabum", AGORA)
+    repo.save_offers(
+        run_id,
+        [
+            criar_oferta(),
+            criar_oferta(store_product_id="999", installment_total_cents=None),
+        ],
+    )
+    assert repo.installment_totals_in_run(run_id) == {
+        "kabum:1050570": 469900,
+        "kabum:999": None,  # oferta sem parcelamento também é guardada
+    }
+
+
+def test_data_volta_do_banco_em_utc_e_com_fuso(repo, engine):
+    horario_de_brasilia = datetime(2026, 12, 1, 12, 0, tzinfo=timezone(timedelta(hours=-3)))
+    run_id = repo.start_run("kabum", AGORA)
+    repo.save_offers(run_id, [criar_oferta(collected_at=horario_de_brasilia)])
+
+    with engine.connect() as conn:
+        gravado = conn.execute(select(price_history.c.collected_at)).scalar()
+    assert gravado == datetime(2026, 12, 1, 15, 0, tzinfo=UTC)  # 12h em Brasília = 15h UTC
+    assert gravado.tzinfo == UTC
+
+
+def test_nao_grava_oferta_sem_modelo(repo):
+    run_id = repo.start_run("kabum", AGORA)
+    with pytest.raises(ValueError, match="sem modelo"):
+        repo.save_offers(run_id, [criar_oferta(model=None)])
+
+
+def test_chave_estrangeira_e_conferida(repo):
+    with pytest.raises(IntegrityError):
+        repo.save_offers(run_id=999, offers=[criar_oferta()])  # execução 999 não existe
+
+
+# --- Alertas ---------------------------------------------------------------
+
+
+def test_ultimo_alerta_de_cada_oferta(repo):
+    run_id = repo.start_run("kabum", AGORA)
+    repo.record_alert(run_id, criar_oferta(installment_total_cents=349900), 350000, AGORA)
+    repo.record_alert(run_id, criar_oferta(installment_total_cents=339900), 350000, AGORA)
+    repo.record_alert(
+        run_id, criar_oferta(store_product_id="2", installment_total_cents=345000), 350000, AGORA
+    )
+
+    assert repo.last_alerted_totals() == {
+        "kabum:1050570": 339900,  # o mais recente, não o primeiro
+        "kabum:2": 345000,
+    }
+
+
+def test_sem_alertas_devolve_dicionario_vazio(repo):
+    assert repo.last_alerted_totals() == {}
+
+
+# --- Configurações ---------------------------------------------------------
+
+
+def test_configuracao_grava_substitui_e_apaga(repo):
+    assert repo.get_setting("price_limit_cents") is None
+
+    repo.set_setting("price_limit_cents", "330000", AGORA)
+    assert repo.get_setting("price_limit_cents") == "330000"
+
+    repo.set_setting("price_limit_cents", "320000", AGORA)  # a mesma chave de novo
+    assert repo.get_setting("price_limit_cents") == "320000"
+
+    repo.delete_setting("price_limit_cents")
+    assert repo.get_setting("price_limit_cents") is None

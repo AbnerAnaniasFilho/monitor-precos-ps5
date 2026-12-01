@@ -1,0 +1,182 @@
+"""Camada de acesso ao banco: toda leitura e escrita do pipeline passa por aqui.
+
+O resto do código não escreve SQL; se o banco mudar, só este arquivo muda.
+"""
+
+from collections.abc import Sequence
+from datetime import datetime
+from typing import Any
+
+from sqlalchemy import Engine, create_engine, delete, event, func, insert, select, update
+
+from monitor_ps5.models import Offer, RunStatus
+from monitor_ps5.storage.schema import alerts_sent, metadata, price_history, runs, settings
+
+
+def make_engine(database_url: str) -> Engine:
+    """Cria a conexão com o banco a partir da URL (ex.: "sqlite:///data/monitor.db")."""
+    engine = create_engine(database_url)
+    if engine.dialect.name == "sqlite":
+        # O SQLite só confere chaves estrangeiras se isso for ligado em cada conexão.
+        @event.listens_for(engine, "connect")
+        def _enable_foreign_keys(dbapi_connection: Any, _connection_record: Any) -> None:
+            dbapi_connection.execute("PRAGMA foreign_keys = ON")
+
+    return engine
+
+
+class Repository:
+    def __init__(self, engine: Engine) -> None:
+        self._engine = engine
+
+    def create_schema(self) -> None:
+        """Cria as tabelas que ainda não existem (as existentes não são alteradas)."""
+        metadata.create_all(self._engine)
+
+    # --- Execuções ---------------------------------------------------------
+
+    def start_run(self, store: str, started_at: datetime) -> int:
+        """Registra o início da coleta de uma loja e devolve o id da execução."""
+        with self._engine.begin() as conn:
+            result = conn.execute(
+                insert(runs).values(store=store, started_at=started_at, status=RunStatus.RUNNING)
+            )
+            return result.inserted_primary_key[0]
+
+    def finish_run(
+        self,
+        run_id: int,
+        status: RunStatus,
+        finished_at: datetime,
+        offers_count: int | None = None,
+        error_message: str | None = None,
+    ) -> None:
+        with self._engine.begin() as conn:
+            conn.execute(
+                update(runs)
+                .where(runs.c.id == run_id)
+                .values(
+                    status=status,
+                    finished_at=finished_at,
+                    offers_count=offers_count,
+                    error_message=error_message,
+                )
+            )
+
+    def previous_successful_run_id(self, store: str, before_run_id: int) -> int | None:
+        """Id da última coleta que deu certo nessa loja, antes da execução atual.
+
+        É a base da regra "a oferta sumiu e voltou": coletas com erro ou bloqueio
+        são puladas, porque nelas a oferta não sumiu, só não foi vista.
+        """
+        query = select(func.max(runs.c.id)).where(
+            runs.c.store == store,
+            runs.c.status == RunStatus.OK,
+            runs.c.id < before_run_id,
+        )
+        with self._engine.connect() as conn:
+            return conn.execute(query).scalar()
+
+    # --- Histórico de preços -----------------------------------------------
+
+    def save_offers(self, run_id: int, offers: Sequence[Offer]) -> None:
+        """Grava as ofertas de uma coleta, todas numa única transação."""
+        if not offers:
+            return
+        rows = [_offer_to_row(run_id, offer) for offer in offers]
+        with self._engine.begin() as conn:
+            conn.execute(insert(price_history), rows)
+
+    def installment_totals_in_run(self, run_id: int) -> dict[str, int | None]:
+        """Total parcelado de cada oferta vista numa execução: {offer_key: total}."""
+        query = select(price_history.c.offer_key, price_history.c.installment_total_cents).where(
+            price_history.c.run_id == run_id
+        )
+        with self._engine.connect() as conn:
+            return {row.offer_key: row.installment_total_cents for row in conn.execute(query)}
+
+    # --- Alertas -----------------------------------------------------------
+
+    def record_alert(
+        self, run_id: int, offer: Offer, price_limit_cents: int, sent_at: datetime
+    ) -> None:
+        if offer.installment_total_cents is None:
+            raise ValueError("só dá para registrar alerta de oferta com total parcelado")
+        with self._engine.begin() as conn:
+            conn.execute(
+                insert(alerts_sent).values(
+                    run_id=run_id,
+                    offer_key=offer.offer_key,
+                    installment_total_cents=offer.installment_total_cents,
+                    price_limit_cents=price_limit_cents,
+                    sent_at=sent_at,
+                )
+            )
+
+    def last_alerted_totals(self) -> dict[str, int]:
+        """Total do alerta mais recente de cada oferta: {offer_key: total}.
+
+        Equivale a este SQL:
+            SELECT a.offer_key, a.installment_total_cents
+            FROM alerts_sent a
+            JOIN (SELECT offer_key, MAX(id) AS last_id
+                  FROM alerts_sent GROUP BY offer_key) latest
+              ON a.id = latest.last_id
+        """
+        latest = (
+            select(alerts_sent.c.offer_key, func.max(alerts_sent.c.id).label("last_id"))
+            .group_by(alerts_sent.c.offer_key)
+            .subquery("latest")
+        )
+        query = select(alerts_sent.c.offer_key, alerts_sent.c.installment_total_cents).join(
+            latest, alerts_sent.c.id == latest.c.last_id
+        )
+        with self._engine.connect() as conn:
+            return {row.offer_key: row.installment_total_cents for row in conn.execute(query)}
+
+    # --- Configurações -----------------------------------------------------
+
+    def get_setting(self, key: str) -> str | None:
+        with self._engine.connect() as conn:
+            return conn.execute(select(settings.c.value).where(settings.c.key == key)).scalar()
+
+    def set_setting(self, key: str, value: str, updated_at: datetime) -> None:
+        """Grava ou substitui uma configuração.
+
+        "Tenta atualizar; se nenhuma linha mudou, insere" funciona igual em
+        qualquer banco. Os comandos prontos para isso (ON CONFLICT no SQLite e no
+        Postgres, MERGE em outros) têm sintaxe diferente em cada um.
+        """
+        with self._engine.begin() as conn:
+            result = conn.execute(
+                update(settings)
+                .where(settings.c.key == key)
+                .values(value=value, updated_at=updated_at)
+            )
+            if result.rowcount == 0:
+                conn.execute(insert(settings).values(key=key, value=value, updated_at=updated_at))
+
+    def delete_setting(self, key: str) -> None:
+        with self._engine.begin() as conn:
+            conn.execute(delete(settings).where(settings.c.key == key))
+
+
+def _offer_to_row(run_id: int, offer: Offer) -> dict[str, Any]:
+    if offer.model is None:
+        raise ValueError(f"oferta {offer.offer_key} sem modelo: classifique antes de gravar")
+    return {
+        "run_id": run_id,
+        "offer_key": offer.offer_key,
+        "store": offer.store,
+        "store_product_id": offer.store_product_id,
+        "seller": offer.seller,
+        "model": offer.model,
+        "title": offer.title,
+        "url": offer.url,
+        "cash_price_cents": offer.cash_price_cents,
+        "installments": offer.installments,
+        "installment_value_cents": offer.installment_value_cents,
+        "installment_total_cents": offer.installment_total_cents,
+        "interest_free": offer.interest_free,
+        "collected_at": offer.collected_at,
+    }

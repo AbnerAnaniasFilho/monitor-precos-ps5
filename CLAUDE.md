@@ -37,7 +37,12 @@ Dependências: `httpx`, `beautifulsoup4`, `lxml`, `SQLAlchemy`, `python-dotenv`,
 - **Dinheiro em centavos inteiros** (nunca float). Datas em UTC no banco.
 - **Classificador de títulos** (`transform/classifier.py`): rejeita por condição (usado, recondicionado, vitrine, importado), depois por tipo (o console precisa aparecer nas 3 primeiras palavras e antes de qualquer palavra de acessório), depois identifica o modelo. Slim = "slim", CFI-2xxx ou 1 TB; sem "digital" no título = com leitor. Original só pelo código CFI-1xxx: 825 GB é ambíguo, porque existe no original e no Slim digital de 2025. Console novo sem modelo identificável é **aceito** como `UNIDENTIFIED` (todos os modelos valem, descartar só perderia ofertas). O preço mínimo de sanidade do `config.toml` é a segunda linha de defesa contra acessórios e jogos.
 - **KaBuM!**: lê o JSON `__NEXT_DATA__` da categoria `/gamer/playstation/consoles-playstation` (sem query string: o robots.txt proíbe buscas com `?` e ordenações). `price` = cartão, `priceWithDiscount` = Pix. Se `offer` (oferta relâmpago) estiver dentro de `startsAt`/`endsAt`, os preços dela valem. Preços Prime e cupons são ignorados. Total parcelado = preço no cartão, com tolerância de 1 centavo por parcela para o arredondamento da parcela exibida.
-- **Carga:** SQLAlchemy Core (sem ORM), para trocar SQLite por Postgres só mudando a `DATABASE_URL`. Tabelas: `runs`, `price_history`, `alerts_sent`, `settings`.
+- **Carga:** SQLAlchemy Core (sem ORM), para trocar SQLite por Postgres só mudando a `DATABASE_URL`. Tabelas: `runs`, `price_history`, `alerts_sent`, `settings`. Todo acesso ao banco passa por `storage/repository.py`.
+  - Datas: tipo `UtcDateTime` grava em UTC sem fuso (o SQLite não guarda fuso) e devolve com `tzinfo=UTC`.
+  - SQLite: `PRAGMA foreign_keys = ON` em cada conexão (`make_engine`); sem isso as chaves estrangeiras não são conferidas.
+  - `runs.status`: `running` → `ok` / `blocked` (403 ou robots.txt) / `error`. "Última coleta bem-sucedida" = maior `id` com `status = 'ok'` da loja.
+  - `price_history` só recebe ofertas já classificadas (`model` obrigatório).
+  - `settings` é chave-valor; upsert portátil (UPDATE, e INSERT se nenhuma linha mudou).
 - **Agendamento:** GitHub Actions com cron `17 * * * *` (de hora em hora, fora do minuto 0, que é o mais congestionado). O banco fica na branch `dados`, sempre com um único commit (amend + force-push), e também vai como artefato com retenção de 7 dias, como backup.
 - **Mercado Livre:** o endpoint público `/sites/MLB/search` responde 403 (conferido em 30/11/2026). Usar os endpoints de catálogo (`/products/search`, `/products/{id}/items`) com token de aplicativo (client_credentials). A criação de app passa por análise do Mercado Livre: pedido enviado em 30/11/2026 (uso pessoal, só leitura), aguardando aprovação. Por isso a etapa 2 virou o KaBuM!.
 
@@ -72,7 +77,7 @@ monitor-precos-ps5/
 | 0 | Esqueleto: pyproject, config, ambiente, git | feito |
 | 1 | Modelo `Offer`, conversão de preço, classificador + testes | feito |
 | 2 | Cliente HTTP (retry, robots.txt) + coletor KaBuM! + testes | feito |
-| 3 | Banco: schema + repositório + testes | |
+| 3 | Banco: schema + repositório + testes | feito |
 | 4 | Regra de alerta + Telegram + testes | |
 | 5 | Pipeline ponta a ponta + logging + CLI | |
 | 6 | Comando `/limite` no Telegram | |

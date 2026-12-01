@@ -5,6 +5,15 @@ from datetime import datetime
 from enum import StrEnum
 
 
+class RunStatus(StrEnum):
+    """Situação da coleta de uma loja numa execução do pipeline."""
+
+    RUNNING = "running"  # começou e ainda não terminou (ou o processo caiu no meio)
+    OK = "ok"
+    BLOCKED = "blocked"  # a loja recusou o acesso (403) ou o robots.txt proibiu
+    ERROR = "error"  # qualquer outra falha: rede, página em formato inesperado...
+
+
 class ConsoleModel(StrEnum):
     """Modelos de PS5 acompanhados pelo monitor.
 
