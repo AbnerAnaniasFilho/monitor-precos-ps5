@@ -50,6 +50,13 @@ Dependências: `httpx`, `beautifulsoup4`, `lxml`, `SQLAlchemy`, `python-dotenv`,
 - **Logging** (`logging_setup.py`): uma linha JSON por evento, com os campos do `extra=`. O stdout é reconfigurado para UTF-8: no Windows, com a saída redirecionada, o Python usaria cp1252, que não tem emoji, e o texto do alerta derrubaria a linha de log.
 - **Pipeline** (`pipeline.py`): para cada loja, `start_run` → coleta → `transform_offers` (classifica, descarta rejeitados, preço abaixo do mínimo de sanidade e repetidos) → `save_offers` → alertas → `finish_run`. 403/robots.txt = `blocked`; qualquer outra exceção = `error`, sem derrubar as outras lojas.
 - **Dry-run:** coleta e grava o histórico normalmente, mas os alertas só aparecem no log (contam no campo `alerts`); não são enviados nem registrados em `alerts_sent`. Quem decide o dry-run é o pipeline, não o `TelegramBot`.
+- **Comandos do Telegram** (`alerts/commands.py`): polling, não webhook (o monitor não fica ligado). No começo de cada execução, `getUpdates` com o `offset` guardado em `settings` (`telegram_update_offset`); os comandos vêm **antes** da coleta, então um limite novo já vale na mesma execução. A resposta só chega na execução seguinte ao envio do comando (até ~1 h).
+  - O offset só avança **depois** da resposta: se o envio falhar, a mensagem é tratada de novo na próxima execução (pelo menos uma vez; o `/limite` é idempotente).
+  - Só aceita mensagens do `TELEGRAM_CHAT_ID`; outros chats são ignorados sem resposta (log de aviso). Qualquer outra mensagem do chat recebe a ajuda.
+  - `/limite <valor>` só no formato brasileiro (`3200`, `3.200,50`); `3200.50` é recusado por ser ambíguo. Mínimo = `min_sane_price` do `config.toml` (abaixo disso nada alertaria). O limite fica em `settings` (`price_limit_cents`) e `current_limit()` o prefere ao do `config.toml`.
+  - Falha no Telegram ao tratar comandos nunca derruba a coleta: segue com o limite guardado.
+  - O dry-run não lê comandos (não usa o Telegram), mas usa o limite guardado.
+  - **Só um lugar pode tratar os comandos.** Cada banco tem o seu offset e o seu limite: se o monitor rodar sem `--dry-run` no PC e no GitHub Actions, quem rodar primeiro consome o `/limite` e o outro nunca o vê. Com o agendamento no ar, rodar localmente só com `--dry-run`.
 - **CLI** (`python -m monitor_ps5`): `--dry-run`, `--store <loja>`, `--loop` (repete a cada `interval_minutes`), `-v` (DEBUG). Código de saída: 0 se pelo menos uma loja terminou `ok`, 1 se nenhuma terminou (o GitHub Actions marca falha e avisa por e-mail), 2 para erro de configuração.
 - **Agendamento:** GitHub Actions com cron `17 * * * *` (de hora em hora, fora do minuto 0, que é o mais congestionado). O banco fica na branch `dados`, sempre com um único commit (amend + force-push), e também vai como artefato com retenção de 7 dias, como backup.
 - **Mercado Livre:** o endpoint público `/sites/MLB/search` responde 403 (conferido em 30/11/2026). Usar os endpoints de catálogo (`/products/search`, `/products/{id}/items`) com token de aplicativo (client_credentials). A criação de app passa por análise do Mercado Livre: pedido enviado em 30/11/2026 (uso pessoal, só leitura), aguardando aprovação. Por isso a etapa 2 virou o KaBuM!.
@@ -70,7 +77,7 @@ monitor-precos-ps5/
 │   ├── collectors/           # base.py + um arquivo por loja
 │   ├── transform/            # prices.py, classifier.py
 │   ├── storage/              # schema.py, repository.py
-│   ├── alerts/               # rules.py, telegram.py
+│   ├── alerts/               # rules.py, telegram.py, commands.py
 │   └── pipeline.py
 ├── scripts/plot_history.py
 ├── tests/                    # pytest, sem acessar a rede (fixtures em tests/fixtures/<loja>/)
@@ -88,7 +95,7 @@ monitor-precos-ps5/
 | 3 | Banco: schema + repositório + testes | feito |
 | 4 | Regra de alerta + Telegram + testes | feito |
 | 5 | Pipeline ponta a ponta + logging + CLI | feito |
-| 6 | Comando `/limite` no Telegram | |
+| 6 | Comando `/limite` no Telegram | feito |
 | 7 | GitHub Actions: CI + coleta agendada + branch `dados` | |
 | 8–10 | Coletores Magalu, Amazon e Mercado Livre (quando o app for aprovado) | |
 | 11 | Script do gráfico do histórico | |

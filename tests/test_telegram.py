@@ -116,3 +116,10 @@ def test_get_updates_devolve_as_mensagens_recebidas():
     mensagem = {"update_id": 1, "message": {"chat": {"id": 42}, "text": "oi"}}
     api = ApiFalsa({"ok": True, "result": [mensagem]})
     assert criar_bot(api).get_updates() == [mensagem]
+    assert json.loads(api.requisicoes[0].content) == {}  # sem offset: tudo o que está guardado
+
+
+def test_get_updates_com_offset_pede_so_as_mensagens_novas():
+    api = ApiFalsa({"ok": True, "result": []})
+    criar_bot(api).get_updates(offset=8)
+    assert json.loads(api.requisicoes[0].content) == {"offset": 8}

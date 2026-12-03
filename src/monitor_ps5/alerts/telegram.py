@@ -39,9 +39,15 @@ class TelegramBot:
         """Envia uma mensagem (em HTML) para o chat configurado."""
         self._call("sendMessage", {"chat_id": self._chat_id, "text": text, "parse_mode": "HTML"})
 
-    def get_updates(self) -> list[dict[str, Any]]:
-        """Mensagens recentes recebidas pelo bot (o Telegram guarda por até 24 horas)."""
-        return self._call("getUpdates", {})
+    def get_updates(self, offset: int | None = None) -> list[dict[str, Any]]:
+        """Mensagens recebidas pelo bot (o Telegram guarda por até 24 horas).
+
+        Cada mensagem vem com um `update_id` crescente. Passar `offset` igual ao
+        último update_id lido + 1 confirma a leitura: o Telegram descarta as
+        anteriores e só devolve as novas.
+        """
+        payload = {} if offset is None else {"offset": offset}
+        return self._call("getUpdates", payload)
 
     def _call(self, method: str, payload: dict[str, Any]) -> Any:
         url = API_URL.format(token=self._token, method=method)

@@ -14,6 +14,7 @@ from collections.abc import Mapping
 
 import httpx
 
+from monitor_ps5.alerts.commands import TelegramCommands, current_limit
 from monitor_ps5.alerts.telegram import TelegramBot
 from monitor_ps5.collectors import build_collectors
 from monitor_ps5.config import Config, ConfigError, StoreConfig, load_config
@@ -71,15 +72,26 @@ def _run_once(
         bot = None
         if not dry_run:
             bot = TelegramBot(config.telegram_bot_token, config.telegram_chat_id, telegram_http)
+            # Os comandos vêm antes da coleta: um /limite novo já vale nesta execução.
+            TelegramCommands(
+                bot,
+                repo,
+                chat_id=config.telegram_chat_id,
+                default_limit_cents=config.price_limit_cents,
+                min_limit_cents=config.min_sane_price_cents,
+            ).process()
+        price_limit_cents = current_limit(repo, config.price_limit_cents)
         pipeline = Pipeline(
             repo,
             bot,
-            price_limit_cents=config.price_limit_cents,
+            price_limit_cents=price_limit_cents,
             min_sane_price_cents=config.min_sane_price_cents,
             dry_run=dry_run,
         )
         results = pipeline.run(build_collectors(stores, client))
-    logger.info("execução terminada", extra={"results": results})
+    logger.info(
+        "execução terminada", extra={"results": results, "price_limit_cents": price_limit_cents}
+    )
     return results
 
 
@@ -91,7 +103,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="coleta e grava o histórico, mas só mostra os alertas no log (não envia)",
+        help="coleta e grava o histórico, mas não usa o Telegram: os alertas só aparecem no log",
     )
     parser.add_argument("--store", help="roda só esta loja (ex.: kabum)")
     parser.add_argument(
