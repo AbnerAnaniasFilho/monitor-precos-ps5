@@ -1,0 +1,3 @@
+# Scripts bash sempre com fim de linha do Linux (LF): com o CRLF do Windows,
+# o bash do GitHub Actions lê um "\r" no fim de cada linha e quebra.
+*.sh text eol=lf

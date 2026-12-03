@@ -1,0 +1,60 @@
+# Coleta agendada: de hora em hora, baixa o banco, coleta, alerta e guarda o banco.
+name: Coleta de preços
+
+on:
+  schedule:
+    # Minuto 17 de toda hora (o cron do GitHub é sempre em UTC). O minuto 0 é o
+    # mais congestionado do GitHub Actions, e as execuções nele atrasam mais.
+    - cron: "17 * * * *"
+  workflow_dispatch: # botão "Run workflow" na aba Actions, para rodar na hora
+
+# Duas coletas ao mesmo tempo baixariam o mesmo banco, e o push de uma apagaria
+# o da outra. Com o grupo, a segunda espera a primeira terminar.
+concurrency:
+  group: coleta
+  cancel-in-progress: false
+
+permissions:
+  contents: write # para o push na branch dados
+
+jobs:
+  coleta:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Baixar o banco da branch dados
+        id: restore
+        run: bash scripts/restore_db.sh
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Instalar o projeto
+        run: pip install .
+
+      - name: Coletar preços
+        run: python -m monitor_ps5
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+
+      # Os dois passos abaixo rodam mesmo se a coleta falhar: o banco registra a
+      # falha (tabela runs) e os comandos do Telegram já tratados. Só não rodam se
+      # o banco não foi baixado direito, para nunca trocar o histórico por um
+      # banco vazio.
+      - name: Guardar o banco na branch dados
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
+        run: bash scripts/save_db.sh
+
+      - name: Backup do banco (artefato, 7 dias)
+        if: ${{ !cancelled() && steps.restore.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: banco-${{ github.run_number }}
+          path: data/monitor.db
+          retention-days: 7

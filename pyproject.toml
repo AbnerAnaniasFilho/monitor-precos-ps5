@@ -19,7 +19,9 @@ dependencies = [
 
 [project.optional-dependencies]
 # Ferramentas de desenvolvimento: pip install -e ".[dev]"
-dev = ["pytest>=8.0", "ruff>=0.6"]
+# O ruff fica preso na versão 0.17.x: as versões novas às vezes mudam o estilo
+# da formatação, e o CI falharia sem nenhuma mudança no código.
+dev = ["pytest>=8.0", "ruff>=0.17,<0.18"]
 # Só para o script do gráfico: pip install -e ".[plot]"
 plot = ["pandas>=2.2", "matplotlib>=3.8"]
 

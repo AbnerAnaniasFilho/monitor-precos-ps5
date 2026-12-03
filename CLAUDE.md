@@ -58,7 +58,13 @@ Dependências: `httpx`, `beautifulsoup4`, `lxml`, `SQLAlchemy`, `python-dotenv`,
   - O dry-run não lê comandos (não usa o Telegram), mas usa o limite guardado.
   - **Só um lugar pode tratar os comandos.** Cada banco tem o seu offset e o seu limite: se o monitor rodar sem `--dry-run` no PC e no GitHub Actions, quem rodar primeiro consome o `/limite` e o outro nunca o vê. Com o agendamento no ar, rodar localmente só com `--dry-run`.
 - **CLI** (`python -m monitor_ps5`): `--dry-run`, `--store <loja>`, `--loop` (repete a cada `interval_minutes`), `-v` (DEBUG). Código de saída: 0 se pelo menos uma loja terminou `ok`, 1 se nenhuma terminou (o GitHub Actions marca falha e avisa por e-mail), 2 para erro de configuração.
-- **Agendamento:** GitHub Actions com cron `17 * * * *` (de hora em hora, fora do minuto 0, que é o mais congestionado). O banco fica na branch `dados`, sempre com um único commit (amend + force-push), e também vai como artefato com retenção de 7 dias, como backup.
+- **Agendamento** (`.github/workflows/collect.yml`): GitHub Actions com cron `17 * * * *` (de hora em hora, em UTC, fora do minuto 0, que é o mais congestionado) + `workflow_dispatch` para rodar na hora. `concurrency` com `cancel-in-progress: false` (duas coletas juntas apagariam uma à outra no push), `timeout-minutes: 15`, `permissions: contents: write`. Segredos `TELEGRAM_BOT_TOKEN` e `TELEGRAM_CHAT_ID` em GitHub Secrets; no Actions não existe `.env`.
+  - O banco fica na branch `dados`, sempre com **um único commit sem pai**: `scripts/save_db.sh` monta o commit com o encanamento do git (`hash-object` → `mktree` → `commit-tree`) e faz `push --force`, sem trocar de branch. Commit novo a cada hora faria o repositório crescer sem parar, porque o git guarda cada versão inteira do arquivo; o histórico de preços já está dentro do banco.
+  - `scripts/restore_db.sh` baixa o banco antes da coleta. Se a branch não existe (código 2 do `git ls-remote --exit-code`), começa com banco novo; qualquer outro erro **para** o job, porque seguir com banco vazio e salvá-lo apagaria o histórico.
+  - Guardar o banco e o artefato rodam com `!cancelled() && steps.restore.outcome == 'success'`: salvam mesmo se a coleta falhar (a falha fica registrada em `runs`), mas nunca se o banco não foi baixado.
+  - Backup: artefato `banco-<número da execução>` com retenção de 7 dias.
+  - Os scripts foram testados contra um repositório de mentira (primeira execução, clone raso, banco binário, um único commit, erro de rede sem tocar no banco). `.gitattributes` força LF nos `.sh`.
+- **CI** (`.github/workflows/ci.yml`): push na `main` e pull requests; `ruff format --check`, `ruff check` e `pytest` no Ubuntu com Python 3.12, `permissions: contents: read`. O ruff fica preso em `>=0.17,<0.18` no `pyproject.toml`, porque versões novas podem mudar o estilo de formatação e quebrar o CI sem mudança no código.
 - **Mercado Livre:** o endpoint público `/sites/MLB/search` responde 403 (conferido em 30/11/2026). Usar os endpoints de catálogo (`/products/search`, `/products/{id}/items`) com token de aplicativo (client_credentials). A criação de app passa por análise do Mercado Livre: pedido enviado em 30/11/2026 (uso pessoal, só leitura), aguardando aprovação. Por isso a etapa 2 virou o KaBuM!.
 
 ## Estrutura do projeto (planejada)
@@ -79,7 +85,7 @@ monitor-precos-ps5/
 │   ├── storage/              # schema.py, repository.py
 │   ├── alerts/               # rules.py, telegram.py, commands.py
 │   └── pipeline.py
-├── scripts/plot_history.py
+├── scripts/                  # restore_db.sh e save_db.sh (Actions), telegram_check.py, plot_history.py
 ├── tests/                    # pytest, sem acessar a rede (fixtures em tests/fixtures/<loja>/)
 ├── data/                     # monitor.db local
 └── .github/workflows/        # ci.yml, collect.yml
@@ -96,7 +102,7 @@ monitor-precos-ps5/
 | 4 | Regra de alerta + Telegram + testes | feito |
 | 5 | Pipeline ponta a ponta + logging + CLI | feito |
 | 6 | Comando `/limite` no Telegram | feito |
-| 7 | GitHub Actions: CI + coleta agendada + branch `dados` | |
+| 7 | GitHub Actions: CI + coleta agendada + branch `dados` | feito |
 | 8–10 | Coletores Magalu, Amazon e Mercado Livre (quando o app for aprovado) | |
 | 11 | Script do gráfico do histórico | |
 | 12 | README final com Mermaid e limitações | |
