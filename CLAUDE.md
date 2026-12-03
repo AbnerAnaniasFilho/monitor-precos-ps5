@@ -41,6 +41,7 @@ Dependências: `httpx`, `beautifulsoup4`, `lxml`, `SQLAlchemy`, `python-dotenv`,
   - Marketplace: cada SKU (`items[]`) × vendedor (`sellers[]`) com `AvailableQuantity > 0` e `Price > 0` vira uma oferta; `store_product_id = "<itemId>-<sellerId>"`. Vendedores aceitos no `config.toml`: `AMERICANAS SA` e `Magazine Luiza` (decisão de 03/12/2026: a Magalu vende lá como lojista e é por aí que o preço dela entra).
   - `commertialOffer` (grafia da VTEX): `Price` = cartão; à vista = opção `Pix` de `Installments` (já com desconto), senão `Price`. Parcelamento: bandeira Visa, senão Mastercard (cartão da loja, "Cartão Cliente A", fica de fora); vale o **maior parcelamento sem juros** com mais de 1 parcela; se não houver, o maior com juros (total = `TotalValuePlusInterestRate`).
 - **Lojas descartadas por bloqueio** (sondagem de 03/12/2026, uma requisição educada cada): Magalu e Casas Bahia respondem 403 do Akamai Bot Manager até no robots.txt; a API VTEX do Carrefour responde 403; Fast Shop deu 503. Coletar delas exigiria burlar proteção contra robôs, o que o projeto não faz.
+- **Amazon descartada** (decisão de 03/12/2026): a PA-API 5 foi desligada em maio de 2026; a substituta, Creators API, só dá acesso a conta de Associados com ~10 vendas qualificadas nos últimos 30 dias, contadas por país (amazon.com.br), e corta o acesso se as vendas pararem (requisito conferido em fontes de terceiros; a página oficial exige login). Ler o HTML vai contra os termos de uso da Amazon, que proíbem robôs, e o site mostra captcha para IPs de datacenter. Rever só se houver conta de afiliado com vendas.
 - **Carga:** SQLAlchemy Core (sem ORM), para trocar SQLite por Postgres só mudando a `DATABASE_URL`. Tabelas: `runs`, `price_history`, `alerts_sent`, `settings`. Todo acesso ao banco passa por `storage/repository.py`.
   - Datas: tipo `UtcDateTime` grava em UTC sem fuso (o SQLite não guarda fuso) e devolve com `tzinfo=UTC`.
   - SQLite: `PRAGMA foreign_keys = ON` em cada conexão (`make_engine`); sem isso as chaves estrangeiras não são conferidas.
@@ -108,7 +109,7 @@ monitor-precos-ps5/
 | 6 | Comando `/limite` no Telegram | feito |
 | 7 | GitHub Actions: CI + coleta agendada + branch `dados` | feito |
 | 8 | Coletor Americanas (no lugar da Magalu, que bloqueia robôs) | feito |
-| 9 | Coletor Amazon | |
+| 9 | Coletor Amazon | descartada (API só para afiliado com vendas; termos proíbem robôs) |
 | 10 | Coletor Mercado Livre (quando o app for aprovado) | |
 | 11 | Script do gráfico do histórico | |
 | 12 | README final com Mermaid e limitações | |

@@ -20,7 +20,7 @@ min_sane_price = 1500.00
 enabled = true
 allowed_sellers = ["KaBuM!", "Magalu"]
 
-[stores.amazon]
+[stores.americanas]
 enabled = false
 """
 
@@ -48,7 +48,7 @@ def test_le_o_config_toml_e_as_variaveis_de_ambiente(tmp_path, monkeypatch):
     assert config.interval_minutes == 60
     assert config.stores == {
         "kabum": StoreConfig(enabled=True, allowed_sellers=("KaBuM!", "Magalu")),
-        "amazon": StoreConfig(enabled=False),
+        "americanas": StoreConfig(enabled=False),
     }
     assert config.telegram_bot_token == "123:abc"
     assert config.telegram_chat_id == "42"
