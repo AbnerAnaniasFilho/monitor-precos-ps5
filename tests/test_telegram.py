@@ -80,9 +80,9 @@ class ApiFalsa:
         return httpx.Response(200, json=self.resposta)
 
 
-def criar_bot(api: ApiFalsa, dry_run: bool = False) -> TelegramBot:
+def criar_bot(api: ApiFalsa) -> TelegramBot:
     http = httpx.Client(transport=httpx.MockTransport(api))
-    return TelegramBot(TOKEN, chat_id="42", http=http, dry_run=dry_run)
+    return TelegramBot(TOKEN, chat_id="42", http=http)
 
 
 def test_envia_mensagem_para_o_chat_configurado():
@@ -96,12 +96,6 @@ def test_envia_mensagem_para_o_chat_configurado():
         "text": "<b>oi</b>",
         "parse_mode": "HTML",
     }
-
-
-def test_dry_run_nao_envia_nada():
-    api = ApiFalsa({"ok": True, "result": {}})
-    criar_bot(api, dry_run=True).send_message("oi")
-    assert api.requisicoes == []
 
 
 def test_erro_da_api_vira_telegram_error_com_a_descricao():

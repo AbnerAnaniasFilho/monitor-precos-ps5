@@ -1,15 +1,12 @@
 """Mensagens pelo bot do Telegram (documentação da API: https://core.telegram.org/bots/api)."""
 
 import html
-import logging
 from typing import Any
 
 import httpx
 
 from monitor_ps5.models import Offer
 from monitor_ps5.transform.prices import cents_to_brl
-
-logger = logging.getLogger(__name__)
 
 API_URL = "https://api.telegram.org/bot{token}/{method}"
 
@@ -33,17 +30,13 @@ class TelegramBot:
     deste módulo mostra a URL, só o nome do método chamado.
     """
 
-    def __init__(self, token: str, chat_id: str, http: httpx.Client, dry_run: bool = False) -> None:
+    def __init__(self, token: str, chat_id: str, http: httpx.Client) -> None:
         self._token = token
         self._chat_id = chat_id
         self._http = http
-        self._dry_run = dry_run  # True = só registra no log, não envia
 
     def send_message(self, text: str) -> None:
         """Envia uma mensagem (em HTML) para o chat configurado."""
-        if self._dry_run:
-            logger.info("dry-run: mensagem não enviada", extra={"text": text})
-            return
         self._call("sendMessage", {"chat_id": self._chat_id, "text": text, "parse_mode": "HTML"})
 
     def get_updates(self) -> list[dict[str, Any]]:

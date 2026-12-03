@@ -20,8 +20,6 @@ delay_between_requests_seconds = 2
 # com título enganoso (ex.: "Capa para PS5 Slim").
 min_sane_price = 1500.00
 
-search_terms = ["playstation 5", "ps5"]
-
 # Lojas. Cada coletor novo ganha uma seção aqui.
 
 [stores.kabum]

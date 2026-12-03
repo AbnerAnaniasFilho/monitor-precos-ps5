@@ -44,8 +44,13 @@ Dependências: `httpx`, `beautifulsoup4`, `lxml`, `SQLAlchemy`, `python-dotenv`,
   - `price_history` só recebe ofertas já classificadas (`model` obrigatório).
   - `settings` é chave-valor; upsert portátil (UPDATE, e INSERT se nenhuma linha mudou).
 - **Alerta:** `alerts/rules.py` tem a regra como função pura (`should_alert`, argumentos só por nome). `alerts/telegram.py` envia por POST direto na API (sem biblioteca) com `parse_mode=HTML` e `html.escape` no título e na URL. O alerta só deve ser registrado em `alerts_sent` **depois** do envio dar certo, para ser tentado de novo na próxima execução se falhar.
-- **Token do Telegram:** vai na URL da API. Erros do módulo nunca mostram a URL (`raise ... from None`). **Na etapa 5, o logging precisa silenciar o logger `httpx` (nível WARNING)**: no nível INFO ele registra a URL de cada requisição, com o token.
+- **Token do Telegram:** vai na URL da API. Erros do módulo nunca mostram a URL (`raise ... from None`), e `setup_logging` deixa os loggers `httpx` e `httpcore` em WARNING: no nível INFO eles registram a URL de cada requisição, com o token.
 - `scripts/telegram_check.py`: mostra o `chat_id` (se `TELEGRAM_CHAT_ID` estiver vazio) ou manda um alerta de exemplo.
+- **Configuração** (`config.py`): `load_config(path, env_path)` lê o `config.toml` (tomllib) e o `.env` (python-dotenv, que não sobrescreve variáveis já definidas, como as do GitHub Secrets). O caminho do `.env` é explícito: os testes passam `env_path=None` para nunca ler o `.env` real. Erro de configuração vira `ConfigError` com mensagem em português.
+- **Logging** (`logging_setup.py`): uma linha JSON por evento, com os campos do `extra=`. O stdout é reconfigurado para UTF-8: no Windows, com a saída redirecionada, o Python usaria cp1252, que não tem emoji, e o texto do alerta derrubaria a linha de log.
+- **Pipeline** (`pipeline.py`): para cada loja, `start_run` → coleta → `transform_offers` (classifica, descarta rejeitados, preço abaixo do mínimo de sanidade e repetidos) → `save_offers` → alertas → `finish_run`. 403/robots.txt = `blocked`; qualquer outra exceção = `error`, sem derrubar as outras lojas.
+- **Dry-run:** coleta e grava o histórico normalmente, mas os alertas só aparecem no log (contam no campo `alerts`); não são enviados nem registrados em `alerts_sent`. Quem decide o dry-run é o pipeline, não o `TelegramBot`.
+- **CLI** (`python -m monitor_ps5`): `--dry-run`, `--store <loja>`, `--loop` (repete a cada `interval_minutes`), `-v` (DEBUG). Código de saída: 0 se pelo menos uma loja terminou `ok`, 1 se nenhuma terminou (o GitHub Actions marca falha e avisa por e-mail), 2 para erro de configuração.
 - **Agendamento:** GitHub Actions com cron `17 * * * *` (de hora em hora, fora do minuto 0, que é o mais congestionado). O banco fica na branch `dados`, sempre com um único commit (amend + force-push), e também vai como artefato com retenção de 7 dias, como backup.
 - **Mercado Livre:** o endpoint público `/sites/MLB/search` responde 403 (conferido em 30/11/2026). Usar os endpoints de catálogo (`/products/search`, `/products/{id}/items`) com token de aplicativo (client_credentials). A criação de app passa por análise do Mercado Livre: pedido enviado em 30/11/2026 (uso pessoal, só leitura), aguardando aprovação. Por isso a etapa 2 virou o KaBuM!.
 
@@ -54,7 +59,7 @@ Dependências: `httpx`, `beautifulsoup4`, `lxml`, `SQLAlchemy`, `python-dotenv`,
 ```
 monitor-precos-ps5/
 ├── pyproject.toml            # dependências + config do ruff e pytest
-├── config.toml               # limite, lojas, termos de busca, intervalo
+├── config.toml               # limite, lojas, intervalo, timeouts
 ├── .env.example
 ├── src/monitor_ps5/
 │   ├── __main__.py           # python -m monitor_ps5 [--dry-run] [--store kabum] [--loop]
@@ -82,7 +87,7 @@ monitor-precos-ps5/
 | 2 | Cliente HTTP (retry, robots.txt) + coletor KaBuM! + testes | feito |
 | 3 | Banco: schema + repositório + testes | feito |
 | 4 | Regra de alerta + Telegram + testes | feito |
-| 5 | Pipeline ponta a ponta + logging + CLI | |
+| 5 | Pipeline ponta a ponta + logging + CLI | feito |
 | 6 | Comando `/limite` no Telegram | |
 | 7 | GitHub Actions: CI + coleta agendada + branch `dados` | |
 | 8–10 | Coletores Magalu, Amazon e Mercado Livre (quando o app for aprovado) | |
