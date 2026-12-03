@@ -27,3 +27,10 @@ enabled = true
 # Vendedores aceitos. O marketplace do KaBuM! tem outras lojas vendendo lá dentro;
 # por padrão só vale o próprio KaBuM!. Ex.: ["KaBuM!", "Magalu"]
 allowed_sellers = ["KaBuM!"]
+
+[stores.americanas]
+enabled = true
+# A Americanas também é marketplace. Além dela, vale a Magazine Luiza, que vende
+# lá como lojista: o site da própria Magalu bloqueia robôs, então é por aqui que
+# o preço dela entra. Os nomes são exatamente como a API da Americanas escreve.
+allowed_sellers = ["AMERICANAS SA", "Magazine Luiza"]

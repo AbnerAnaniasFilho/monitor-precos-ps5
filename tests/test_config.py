@@ -95,3 +95,4 @@ def test_o_config_toml_do_projeto_e_valido():
     projeto = Path(__file__).parent.parent
     config = load_config(projeto / "config.toml", env_path=None)
     assert config.stores["kabum"].enabled
+    assert config.stores["americanas"].allowed_sellers == ("AMERICANAS SA", "Magazine Luiza")

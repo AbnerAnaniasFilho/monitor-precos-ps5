@@ -37,6 +37,10 @@ Dependências: `httpx`, `beautifulsoup4`, `lxml`, `SQLAlchemy`, `python-dotenv`,
 - **Dinheiro em centavos inteiros** (nunca float). Datas em UTC no banco.
 - **Classificador de títulos** (`transform/classifier.py`): rejeita por condição (usado, recondicionado, vitrine, importado), depois por tipo (o console precisa aparecer nas 3 primeiras palavras e antes de qualquer palavra de acessório), depois identifica o modelo. Slim = "slim", CFI-2xxx ou 1 TB; sem "digital" no título = com leitor. Original só pelo código CFI-1xxx: 825 GB é ambíguo, porque existe no original e no Slim digital de 2025. Console novo sem modelo identificável é **aceito** como `UNIDENTIFIED` (todos os modelos valem, descartar só perderia ofertas). O preço mínimo de sanidade do `config.toml` é a segunda linha de defesa contra acessórios e jogos.
 - **KaBuM!**: lê o JSON `__NEXT_DATA__` da categoria `/gamer/playstation/consoles-playstation` (sem query string: o robots.txt proíbe buscas com `?` e ordenações). `price` = cartão, `priceWithDiscount` = Pix. Se `offer` (oferta relâmpago) estiver dentro de `startsAt`/`endsAt`, os preços dela valem. Preços Prime e cupons são ignorados. Total parcelado = preço no cartão, com tolerância de 1 centavo por parcela para o arredondamento da parcela exibida.
+- **Americanas** (plataforma VTEX): API pública de catálogo `/api/catalog_system/pub/products/search` com `fq=C:/1979/2018/2023/` (categoria Playstation 5), páginas de 50 (`_from`/`_to`, máximo da API) até vir uma página incompleta, com trava de 5 páginas. O robots.txt permite `/api/`. A VTEX responde 206 em páginas parciais (o `HttpClient` aceita qualquer 2xx).
+  - Marketplace: cada SKU (`items[]`) × vendedor (`sellers[]`) com `AvailableQuantity > 0` e `Price > 0` vira uma oferta; `store_product_id = "<itemId>-<sellerId>"`. Vendedores aceitos no `config.toml`: `AMERICANAS SA` e `Magazine Luiza` (decisão de 03/12/2026: a Magalu vende lá como lojista e é por aí que o preço dela entra).
+  - `commertialOffer` (grafia da VTEX): `Price` = cartão; à vista = opção `Pix` de `Installments` (já com desconto), senão `Price`. Parcelamento: bandeira Visa, senão Mastercard (cartão da loja, "Cartão Cliente A", fica de fora); vale o **maior parcelamento sem juros** com mais de 1 parcela; se não houver, o maior com juros (total = `TotalValuePlusInterestRate`).
+- **Lojas descartadas por bloqueio** (sondagem de 03/12/2026, uma requisição educada cada): Magalu e Casas Bahia respondem 403 do Akamai Bot Manager até no robots.txt; a API VTEX do Carrefour responde 403; Fast Shop deu 503. Coletar delas exigiria burlar proteção contra robôs, o que o projeto não faz.
 - **Carga:** SQLAlchemy Core (sem ORM), para trocar SQLite por Postgres só mudando a `DATABASE_URL`. Tabelas: `runs`, `price_history`, `alerts_sent`, `settings`. Todo acesso ao banco passa por `storage/repository.py`.
   - Datas: tipo `UtcDateTime` grava em UTC sem fuso (o SQLite não guarda fuso) e devolve com `tzinfo=UTC`.
   - SQLite: `PRAGMA foreign_keys = ON` em cada conexão (`make_engine`); sem isso as chaves estrangeiras não são conferidas.
@@ -80,7 +84,7 @@ monitor-precos-ps5/
 │   ├── models.py             # dataclass Offer + enum ConsoleModel
 │   ├── http_client.py
 │   ├── logging_setup.py      # logs em JSON
-│   ├── collectors/           # base.py + um arquivo por loja
+│   ├── collectors/           # base.py, kabum.py, americanas.py (um arquivo por loja)
 │   ├── transform/            # prices.py, classifier.py
 │   ├── storage/              # schema.py, repository.py
 │   ├── alerts/               # rules.py, telegram.py, commands.py
@@ -103,7 +107,9 @@ monitor-precos-ps5/
 | 5 | Pipeline ponta a ponta + logging + CLI | feito |
 | 6 | Comando `/limite` no Telegram | feito |
 | 7 | GitHub Actions: CI + coleta agendada + branch `dados` | feito |
-| 8–10 | Coletores Magalu, Amazon e Mercado Livre (quando o app for aprovado) | |
+| 8 | Coletor Americanas (no lugar da Magalu, que bloqueia robôs) | feito |
+| 9 | Coletor Amazon | |
+| 10 | Coletor Mercado Livre (quando o app for aprovado) | |
 | 11 | Script do gráfico do histórico | |
 | 12 | README final com Mermaid e limitações | |
-| depois | Casas Bahia, Americanas, Carrefour, Fast Shop | |
+| depois | Fast Shop (sondar de novo); Casas Bahia e Carrefour só se pararem de bloquear | |

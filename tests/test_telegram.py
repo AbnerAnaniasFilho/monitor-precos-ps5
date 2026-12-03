@@ -53,6 +53,12 @@ def test_alerta_mostra_vendedor_quando_nao_e_a_propria_loja():
     assert "KaBuM! (vendido por Magalu)" in texto
 
 
+def test_alerta_da_americanas_vendido_pela_magalu():
+    oferta = criar_oferta(store="americanas", seller="Magazine Luiza")
+    texto = format_alert(oferta, price_limit_cents=350000)
+    assert "Americanas (vendido por Magazine Luiza)" in texto
+
+
 def test_alerta_escapa_caracteres_especiais_do_html():
     texto = format_alert(criar_oferta(title="PS5 Slim & Controle <Extra>"), 350000)
     assert "PS5 Slim &amp; Controle &lt;Extra&gt;" in texto

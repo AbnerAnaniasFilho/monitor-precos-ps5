@@ -13,7 +13,7 @@ API_URL = "https://api.telegram.org/bot{token}/{method}"
 # Nome de cada loja para exibir na mensagem (a chave é o Offer.store).
 STORE_NAMES = {
     "kabum": "KaBuM!",
-    "magalu": "Magazine Luiza",
+    "americanas": "Americanas",
     "amazon": "Amazon",
     "mercado_livre": "Mercado Livre",
 }
