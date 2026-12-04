@@ -23,8 +23,9 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
 
-      - name: Instalar o projeto com as dependências de desenvolvimento
-        run: pip install -e ".[dev]"
+      # Com o [plot], os testes do gráfico rodam aqui também (sem ele, eles seriam pulados).
+      - name: Instalar o projeto com as dependências de desenvolvimento e do gráfico
+        run: pip install -e ".[dev,plot]"
 
       - name: Formatação (ruff format)
         run: ruff format --check .

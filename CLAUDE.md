@@ -16,7 +16,7 @@ Projeto de portfólio para vaga de Engenheiro de Dados Júnior. Um mini pipeline
 ## Ambiente
 
 - Windows. Rodo os comandos no **Anaconda Prompt (cmd)**, não no PowerShell. Dê comandos no formato do cmd.
-- Python 3.12 no ambiente conda `monitor-ps5`. Instalação do projeto: `pip install -e ".[dev]"`.
+- Python 3.12 no ambiente conda `monitor-ps5`. Instalação do projeto: `pip install -e ".[dev,plot]"` (o `plot` só é preciso para o gráfico).
 - Segredos só no `.env` (modelo em `.env.example`). Configurações em `config.toml`.
 
 Dependências: `httpx`, `beautifulsoup4`, `lxml`, `SQLAlchemy`, `python-dotenv`, `protego` (robots.txt com curingas; o `urllib.robotparser` não entende `*`); dev: `pytest`, `ruff`; gráfico: `pandas`, `matplotlib`.
@@ -69,7 +69,12 @@ Dependências: `httpx`, `beautifulsoup4`, `lxml`, `SQLAlchemy`, `python-dotenv`,
   - Guardar o banco e o artefato rodam com `!cancelled() && steps.restore.outcome == 'success'`: salvam mesmo se a coleta falhar (a falha fica registrada em `runs`), mas nunca se o banco não foi baixado.
   - Backup: artefato `banco-<número da execução>` com retenção de 7 dias.
   - Os scripts foram testados contra um repositório de mentira (primeira execução, clone raso, banco binário, um único commit, erro de rede sem tocar no banco). `.gitattributes` força LF nos `.sh`.
-- **CI** (`.github/workflows/ci.yml`): push na `main` e pull requests; `ruff format --check`, `ruff check` e `pytest` no Ubuntu com Python 3.12, `permissions: contents: read`. O ruff fica preso em `>=0.17,<0.18` no `pyproject.toml`, porque versões novas podem mudar o estilo de formatação e quebrar o CI sem mudança no código.
+- **CI** (`.github/workflows/ci.yml`): push na `main` e pull requests; instala `.[dev,plot]` e roda `ruff format --check`, `ruff check` e `pytest` no Ubuntu com Python 3.12, `permissions: contents: read`. O ruff fica preso em `>=0.17,<0.18` no `pyproject.toml`, porque versões novas podem mudar o estilo de formatação e quebrar o CI sem mudança no código.
+- **Gráfico** (`plot.py`, `python -m monitor_ps5.plot [--db arquivo] [--daily] [--output arquivo.png]`): pandas e matplotlib são dependências opcionais (`.[plot]`), porque a coleta no Actions não precisa delas. Sem elas, o import falha com uma mensagem que mostra o comando de instalação, e o pytest pula os testes do gráfico (`importorskip`).
+  - `load_history` lê `Repository.price_history_rows()` e converte as datas de UTC para `America/Sao_Paulo`: o "dia" do gráfico é o dia de Brasília.
+  - `lowest_by_model` (exercício): descarta ofertas sem total parcelado, arredonda a hora para baixo (`dt.floor`) e faz `pivot_table` com o menor total de cada modelo por hora ou por dia, juntando as lojas.
+  - Desenho com `Figure` direto, sem `pyplot` (não abre janela nem precisa de interface gráfica). Modelos na ordem do `ConsoleModel`, cada um com cor fixa; linha tracejada do limite em uso (o do Telegram, se houver); eixo y em reais; eixo x com `ConciseDateFormatter` em formato brasileiro; legenda fora da área do gráfico. Com uma coleta só, o eixo x mostra uma hora para cada lado (sem isso, abriria em anos).
+  - Código de saída: 0 ok, 1 sem preço parcelado no histórico, 2 erro (configuração, banco sem as tabelas, `--db` que não existe — conferido antes, porque o SQLite criaria um banco vazio).
 - **Mercado Livre:** o endpoint público `/sites/MLB/search` responde 403 (conferido em 30/11/2026). Usar os endpoints de catálogo (`/products/search`, `/products/{id}/items`) com token de aplicativo (client_credentials). A criação de app passa por análise do Mercado Livre: pedido enviado em 30/11/2026 (uso pessoal, só leitura), aguardando aprovação. Por isso a etapa 2 virou o KaBuM!.
 
 ## Estrutura do projeto (planejada)
@@ -89,8 +94,9 @@ monitor-precos-ps5/
 │   ├── transform/            # prices.py, classifier.py
 │   ├── storage/              # schema.py, repository.py
 │   ├── alerts/               # rules.py, telegram.py, commands.py
-│   └── pipeline.py
-├── scripts/                  # restore_db.sh e save_db.sh (Actions), telegram_check.py, plot_history.py
+│   ├── pipeline.py
+│   └── plot.py               # python -m monitor_ps5.plot [--db arquivo] [--daily]
+├── scripts/                  # restore_db.sh e save_db.sh (Actions), telegram_check.py
 ├── tests/                    # pytest, sem acessar a rede (fixtures em tests/fixtures/<loja>/)
 ├── data/                     # monitor.db local
 └── .github/workflows/        # ci.yml, collect.yml
@@ -111,6 +117,6 @@ monitor-precos-ps5/
 | 8 | Coletor Americanas (no lugar da Magalu, que bloqueia robôs) | feito |
 | 9 | Coletor Amazon | descartada (API só para afiliado com vendas; termos proíbem robôs) |
 | 10 | Coletor Mercado Livre (quando o app for aprovado) | |
-| 11 | Script do gráfico do histórico | |
+| 11 | Gráfico do histórico (`python -m monitor_ps5.plot`) | feito |
 | 12 | README final com Mermaid e limitações | |
 | depois | Fast Shop (sondar de novo); Casas Bahia e Carrefour só se pararem de bloquear | |

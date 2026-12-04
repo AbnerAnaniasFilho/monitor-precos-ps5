@@ -119,6 +119,33 @@ def test_chave_estrangeira_e_conferida(repo):
         repo.save_offers(run_id=999, offers=[criar_oferta()])  # execução 999 não existe
 
 
+def test_historico_completo_em_ordem_de_coleta(repo):
+    depois = AGORA + timedelta(hours=1)
+    run_1 = executar_coleta(repo, "kabum", RunStatus.OK)
+    run_2 = executar_coleta(repo, "americanas", RunStatus.OK)
+    # gravadas fora de ordem de propósito: a consulta é quem ordena
+    repo.save_offers(run_2, [criar_oferta(store="americanas", collected_at=depois)])
+    repo.save_offers(run_1, [criar_oferta(installment_total_cents=None)])
+
+    linhas = repo.price_history_rows()
+
+    assert [(linha["store"], linha["collected_at"]) for linha in linhas] == [
+        ("kabum", AGORA),
+        ("americanas", depois),
+    ]
+    assert linhas[0] == {
+        "collected_at": AGORA,
+        "store": "kabum",
+        "model": "ps5_slim_digital",
+        "installment_total_cents": None,
+        "cash_price_cents": 437007,
+    }
+
+
+def test_historico_vazio(repo):
+    assert repo.price_history_rows() == []
+
+
 # --- Alertas ---------------------------------------------------------------
 
 

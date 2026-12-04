@@ -95,6 +95,19 @@ class Repository:
         with self._engine.connect() as conn:
             return {row.offer_key: row.installment_total_cents for row in conn.execute(query)}
 
+    def price_history_rows(self) -> list[dict[str, Any]]:
+        """Todo o histórico de preços, da coleta mais antiga para a mais nova (para o gráfico)."""
+        query = select(
+            price_history.c.collected_at,
+            price_history.c.store,
+            price_history.c.model,
+            price_history.c.installment_total_cents,
+            price_history.c.cash_price_cents,
+        ).order_by(price_history.c.collected_at, price_history.c.id)
+        with self._engine.connect() as conn:
+            # row._mapping é a linha como dicionário: {"collected_at": ..., "store": ...}
+            return [dict(row._mapping) for row in conn.execute(query)]
+
     # --- Alertas -----------------------------------------------------------
 
     def record_alert(
