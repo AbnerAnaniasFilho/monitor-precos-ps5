@@ -3,9 +3,9 @@ name: Coleta de preços
 
 on:
   schedule:
-    # Minuto 17 de toda hora (o cron do GitHub é sempre em UTC). O minuto 0 é o
+    # Minuto 23 de toda hora (o cron do GitHub é sempre em UTC). O minuto 0 é o
     # mais congestionado do GitHub Actions, e as execuções nele atrasam mais.
-    - cron: "17 * * * *"
+    - cron: "23 * * * *"
   workflow_dispatch: # botão "Run workflow" na aba Actions, para rodar na hora
 
 # Duas coletas ao mesmo tempo baixariam o mesmo banco, e o push de uma apagaria
