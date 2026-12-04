@@ -36,5 +36,8 @@ enabled = true
 allowed_sellers = ["AMERICANAS SA", "Magazine Luiza"]
 
 [stores.pichau]
-enabled = true
+# Desligada: na primeira coleta no GitHub Actions (04/12/2026), o Cloudflare da
+# Pichau respondeu 403 para os servidores do GitHub. De uma conexão residencial a
+# página abre; para testar em casa, mude para true e rode com --dry-run.
+enabled = false
 # A Pichau vende só os próprios produtos (não é marketplace): não há lista de vendedores.

@@ -96,4 +96,4 @@ def test_o_config_toml_do_projeto_e_valido():
     config = load_config(projeto / "config.toml", env_path=None)
     assert config.stores["kabum"].enabled
     assert config.stores["americanas"].allowed_sellers == ("AMERICANAS SA", "Magazine Luiza")
-    assert config.stores["pichau"].enabled
+    assert "pichau" in config.stores  # desligada, mas com a seção pronta para religar
