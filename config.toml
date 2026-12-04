@@ -34,3 +34,7 @@ enabled = true
 # lá como lojista: o site da própria Magalu bloqueia robôs, então é por aqui que
 # o preço dela entra. Os nomes são exatamente como a API da Americanas escreve.
 allowed_sellers = ["AMERICANAS SA", "Magazine Luiza"]
+
+[stores.pichau]
+enabled = true
+# A Pichau vende só os próprios produtos (não é marketplace): não há lista de vendedores.

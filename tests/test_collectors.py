@@ -3,6 +3,7 @@ import pytest
 from monitor_ps5.collectors import build_collectors
 from monitor_ps5.collectors.americanas import AmericanasCollector
 from monitor_ps5.collectors.kabum import KabumCollector
+from monitor_ps5.collectors.pichau import PichauCollector
 from monitor_ps5.config import StoreConfig
 from monitor_ps5.http_client import HttpClient
 
@@ -11,10 +12,11 @@ def test_cria_um_coletor_para_cada_loja_ativa():
     lojas = {
         "kabum": StoreConfig(enabled=True, allowed_sellers=("KaBuM!",)),
         "americanas": StoreConfig(enabled=True, allowed_sellers=("AMERICANAS SA",)),
+        "pichau": StoreConfig(enabled=True),
     }
     with HttpClient() as cliente:
         coletores = build_collectors(lojas, cliente)
-    assert [type(c) for c in coletores] == [KabumCollector, AmericanasCollector]
+    assert [type(c) for c in coletores] == [KabumCollector, AmericanasCollector, PichauCollector]
 
 
 def test_loja_desativada_fica_de_fora():

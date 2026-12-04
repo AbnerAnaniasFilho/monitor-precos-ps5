@@ -14,6 +14,7 @@ API_URL = "https://api.telegram.org/bot{token}/{method}"
 STORE_NAMES = {
     "kabum": "KaBuM!",
     "americanas": "Americanas",
+    "pichau": "Pichau",
     "mercado_livre": "Mercado Livre",
 }
 

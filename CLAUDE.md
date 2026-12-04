@@ -36,11 +36,16 @@ Dependências: `httpx`, `beautifulsoup4`, `lxml`, `SQLAlchemy`, `python-dotenv`,
 - **Parsing:** preferir dados estruturados da página (JSON-LD, `__NEXT_DATA__`) a seletores CSS.
 - **Dinheiro em centavos inteiros** (nunca float). Datas em UTC no banco.
 - **Classificador de títulos** (`transform/classifier.py`): rejeita por condição (usado, recondicionado, vitrine, importado), depois por tipo (o console precisa aparecer nas 3 primeiras palavras e antes de qualquer palavra de acessório), depois identifica o modelo. Slim = "slim", CFI-2xxx ou 1 TB; sem "digital" no título = com leitor. Original só pelo código CFI-1xxx: 825 GB é ambíguo, porque existe no original e no Slim digital de 2025. Console novo sem modelo identificável é **aceito** como `UNIDENTIFIED` (todos os modelos valem, descartar só perderia ofertas). O preço mínimo de sanidade do `config.toml` é a segunda linha de defesa contra acessórios e jogos.
-- **KaBuM!**: lê o JSON `__NEXT_DATA__` da categoria `/gamer/playstation/consoles-playstation` (sem query string: o robots.txt proíbe buscas com `?` e ordenações). `price` = cartão, `priceWithDiscount` = Pix. Se `offer` (oferta relâmpago) estiver dentro de `startsAt`/`endsAt`, os preços dela valem. Preços Prime e cupons são ignorados. Total parcelado = preço no cartão, com tolerância de 1 centavo por parcela para o arredondamento da parcela exibida.
+- **KaBuM!**: lê o JSON `__NEXT_DATA__` da categoria `/gamer/playstation/consoles-playstation` (sem query string: o robots.txt proíbe buscas com `?` e ordenações). `price` = cartão, `priceWithDiscount` = Pix. Se `offer` (oferta relâmpago) estiver dentro de `startsAt`/`endsAt`, os preços dela valem. Preços Prime e cupons são ignorados. Total parcelado = preço no cartão, com tolerância de 1 centavo por parcela para o arredondamento da parcela exibida (`card_installment_total` em `transform/prices.py`, usada também pela Pichau, que arredonda a parcela para cima).
 - **Americanas** (plataforma VTEX): API pública de catálogo `/api/catalog_system/pub/products/search` com `fq=C:/1979/2018/2023/` (categoria Playstation 5), páginas de 50 (`_from`/`_to`, máximo da API) até vir uma página incompleta, com trava de 5 páginas. O robots.txt permite `/api/`. A VTEX responde 206 em páginas parciais (o `HttpClient` aceita qualquer 2xx).
   - Marketplace: cada SKU (`items[]`) × vendedor (`sellers[]`) com `AvailableQuantity > 0` e `Price > 0` vira uma oferta; `store_product_id = "<itemId>-<sellerId>"`. Vendedores aceitos no `config.toml`: `AMERICANAS SA` e `Magazine Luiza` (decisão de 03/12/2026: a Magalu vende lá como lojista e é por aí que o preço dela entra).
   - `commertialOffer` (grafia da VTEX): `Price` = cartão; à vista = opção `Pix` de `Installments` (já com desconto), senão `Price`. Parcelamento: bandeira Visa, senão Mastercard (cartão da loja, "Cartão Cliente A", fica de fora); vale o **maior parcelamento sem juros** com mais de 1 parcela; se não houver, o maior com juros (total = `TotalValuePlusInterestRate`).
+- **Pichau** (Next.js novo, atrás do Cloudflare): lê a categoria `/video-games/consoles`, que tem uma página só (`page_info.total_pages`; o robots.txt proíbe qualquer endereço com `?`, inclusive a paginação). Os dados vêm em pedaços `self.__next_f.push([1, "<texto em JSON>"])`: o coletor junta os pedaços (cada um passa por `json.loads`), acha `"products":{"items":` e lê o objeto com `json.JSONDecoder().raw_decode`. Formato interno do Next.js: é o mais sujeito a mudar.
+  - Por produto: `stock_status` (`IN_STOCK`), `is_openbox` (descartado), `pichau_prices.avista` = Pix, `final_price` = cartão, `max_installments` × `min_installment_price` = parcelamento. A Pichau não é marketplace: vendedor fixo "Pichau", sem `allowed_sellers`.
+  - Fixture (`tests/fixtures/pichau/consoles.html`): página real de 04/12/2026 reduzida aos scripts `self.__next_f`, sem alterar o conteúdo deles. Nela, os 8 PS5 estavam esgotados; os testes de preço trocam o estoque de um produto real.
+  - Risco: o Cloudflare pode bloquear os IPs do GitHub Actions (de casa a página abriu sem desafio). Nesse caso a coleta fica `blocked`.
 - **Lojas descartadas por bloqueio** (sondagem de 03/12/2026, uma requisição educada cada): Magalu e Casas Bahia respondem 403 do Akamai Bot Manager até no robots.txt; a API VTEX do Carrefour responde 403; Fast Shop deu 503. Coletar delas exigiria burlar proteção contra robôs, o que o projeto não faz.
+- **Sondagem de 04/12/2026:** Submarino saiu do ar (o domínio não resolve); Shoptime redireciona para a Americanas (já coberta). Terabyte permite robôs, mas os 17 consoles estavam "Todos vendidos" e esgotado não mostra preço; não há JSON com preços na página, então exigiria seletores CSS. Buscapé e Zoom (mesma empresa) bloqueiam assistentes de IA no robots.txt (`ClaudeBot`, `Claude-User`, `Anthropic-AI`, com o comentário "Protecao do catalogo e dados de preco"); por isso o Claude não analisa as páginas deles, nem salvas.
 - **Amazon descartada** (decisão de 03/12/2026): a PA-API 5 foi desligada em maio de 2026; a substituta, Creators API, só dá acesso a conta de Associados com ~10 vendas qualificadas nos últimos 30 dias, contadas por país (amazon.com.br), e corta o acesso se as vendas pararem (requisito conferido em fontes de terceiros; a página oficial exige login). Ler o HTML vai contra os termos de uso da Amazon, que proíbem robôs, e o site mostra captcha para IPs de datacenter. Rever só se houver conta de afiliado com vendas.
 - **Carga:** SQLAlchemy Core (sem ORM), para trocar SQLite por Postgres só mudando a `DATABASE_URL`. Tabelas: `runs`, `price_history`, `alerts_sent`, `settings`. Todo acesso ao banco passa por `storage/repository.py`.
   - Datas: tipo `UtcDateTime` grava em UTC sem fuso (o SQLite não guarda fuso) e devolve com `tzinfo=UTC`.
@@ -91,7 +96,7 @@ monitor-precos-ps5/
 │   ├── models.py             # dataclass Offer + enum ConsoleModel
 │   ├── http_client.py
 │   ├── logging_setup.py      # logs em JSON
-│   ├── collectors/           # base.py, kabum.py, americanas.py (um arquivo por loja)
+│   ├── collectors/           # base.py, kabum.py, americanas.py, pichau.py (um arquivo por loja)
 │   ├── transform/            # prices.py, classifier.py
 │   ├── storage/              # schema.py, repository.py
 │   ├── alerts/               # rules.py, telegram.py, commands.py
@@ -120,5 +125,6 @@ monitor-precos-ps5/
 | 10 | Coletor Mercado Livre (quando o app for aprovado) | |
 | 11 | Gráfico do histórico (`python -m monitor_ps5.plot`) | feito |
 | 12 | README final com Mermaid e limitações | feito |
-| depois | Fast Shop (sondar de novo); Casas Bahia e Carrefour só se pararem de bloquear | |
+| 13 | Coletor Pichau | feito |
+| depois | Fast Shop (sondar de novo); Terabyte quando tiver PS5 em estoque; Casas Bahia e Carrefour só se pararem de bloquear | |
 | depois | Gráfico no README (`docs/historico.png`, o `.gitignore` já libera) quando houver algumas semanas de histórico | |

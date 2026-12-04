@@ -8,7 +8,7 @@ Pipeline de dados que acompanha, de hora em hora, o preço do PlayStation 5 novo
 
 ## O que ele faz
 
-- Coleta os consoles do **KaBuM!** e da **Americanas** (incluindo a Magazine Luiza, que vende lá como lojista).
+- Coleta os consoles do **KaBuM!**, da **Americanas** (incluindo a Magazine Luiza, que vende lá como lojista) e da **Pichau**.
 - Separa console de acessório, descarta usados, recondicionados, vitrine e importados, e identifica o modelo: Slim Digital, Slim com leitor, original ou Pro.
 - Guarda cada oferta de cada coleta: preço à vista (Pix), parcelamento e total no cartão.
 - Avisa no Telegram quando o total parcelado fica dentro do limite, sem repetir o mesmo alerta.
@@ -42,7 +42,7 @@ flowchart TD
     commands --> extract
 
     subgraph store["Para cada loja"]
-        extract["Extração<br/>KaBuM!: JSON da página<br/>Americanas: API pública da VTEX"]
+        extract["Extração<br/>KaBuM! e Pichau: JSON da página<br/>Americanas: API pública da VTEX"]
         transform["Transformação<br/>classifica o modelo e descarta usados,<br/>acessórios e outros vendedores"]
         load["Carga<br/>tabelas runs e price_history"]
         rule{"Total no cartão ≤ limite<br/>e alerta novo?"}
@@ -54,7 +54,7 @@ flowchart TD
     telegram --> save["Guarda o banco na branch dados<br/>e um backup como artefato"]
 ```
 
-- **Extração** ([`collectors/`](src/monitor_ps5/collectors)): um coletor por loja, todos com a mesma interface. O KaBuM! entrega os produtos num JSON dentro da própria página (`__NEXT_DATA__`), mais estável que ler o HTML com seletores CSS. A Americanas tem uma API pública de catálogo (plataforma VTEX). O cliente HTTP ([`http_client.py`](src/monitor_ps5/http_client.py)) respeita o `robots.txt`, espera entre as requisições e só tenta de novo em erros temporários (timeout, 429, 5xx), com espera crescente.
+- **Extração** ([`collectors/`](src/monitor_ps5/collectors)): um coletor por loja, todos com a mesma interface. O KaBuM! entrega os produtos num JSON dentro da própria página (`__NEXT_DATA__`), mais estável que ler o HTML com seletores CSS. A Pichau usa a versão nova do Next.js, em que esse JSON vem dividido em pedaços de texto (`self.__next_f.push`) que o coletor junta antes de ler. A Americanas tem uma API pública de catálogo (plataforma VTEX). O cliente HTTP ([`http_client.py`](src/monitor_ps5/http_client.py)) respeita o `robots.txt`, espera entre as requisições e só tenta de novo em erros temporários (timeout, 429, 5xx), com espera crescente.
 - **Transformação** ([`transform/`](src/monitor_ps5/transform)): converte os preços para centavos e classifica cada título em um modelo de console ou em descarte ([`classifier.py`](src/monitor_ps5/transform/classifier.py)).
 - **Carga** ([`storage/`](src/monitor_ps5/storage)): SQLAlchemy Core. Todo acesso ao banco passa por [`repository.py`](src/monitor_ps5/storage/repository.py); o resto do código não escreve SQL.
 - **Alerta** ([`alerts/`](src/monitor_ps5/alerts)): a regra é uma função pura ([`rules.py`](src/monitor_ps5/alerts/rules.py)), fácil de testar. O envio usa a API HTTP do Telegram diretamente, sem biblioteca.
@@ -207,7 +207,7 @@ monitor-precos-ps5/
 │   ├── models.py             # Offer e ConsoleModel
 │   ├── http_client.py        # retry, robots.txt, espera entre requisições
 │   ├── logging_setup.py      # logs em JSON
-│   ├── collectors/           # um arquivo por loja: kabum.py, americanas.py
+│   ├── collectors/           # um arquivo por loja: kabum.py, americanas.py, pichau.py
 │   ├── transform/            # prices.py, classifier.py
 │   ├── storage/              # schema.py, repository.py
 │   ├── alerts/               # rules.py, telegram.py, commands.py
@@ -220,8 +220,9 @@ monitor-precos-ps5/
 
 ## Limitações conhecidas
 
-- **Poucas lojas.** Em sondagens de dezembro de 2026, Magazine Luiza, Casas Bahia e Carrefour responderam 403 (proteção contra robôs) e a Fast Shop respondeu 503; coletar delas exigiria burlar a proteção. A Magalu entra pela Americanas, onde vende como lojista. A Amazon ficou de fora: a API de produtos só libera acesso a afiliados com vendas recentes, e os termos de uso proíbem robôs. O Mercado Livre exige um app aprovado, que ainda está em análise.
-- **Sites mudam.** Se o KaBuM! mudar o JSON da página ou a VTEX mudar a API, o coletor quebra. A coleta fica com status `error` em `runs`, e o Actions marca falha se nenhuma loja funcionar. Os testes usam respostas salvas, então só pegam a mudança quando elas forem atualizadas.
+- **Poucas lojas.** Em sondagens de dezembro de 2026, Magazine Luiza, Casas Bahia e Carrefour responderam 403 (proteção contra robôs) e a Fast Shop respondeu 503; coletar delas exigiria burlar a proteção. A Magalu entra pela Americanas, onde vende como lojista. O Submarino saiu do ar e o Shoptime redireciona para a Americanas. A Terabyte permite robôs, mas estava sem nenhum PS5 em estoque, e sem estoque a página não mostra preço. Buscapé e Zoom bloqueiam assistentes de IA no `robots.txt`. A Amazon ficou de fora: a API de produtos só libera acesso a afiliados com vendas recentes, e os termos de uso proíbem robôs. O Mercado Livre exige um app aprovado, que ainda está em análise.
+- **Sites mudam.** Se o KaBuM! ou a Pichau mudarem o JSON da página, ou a VTEX mudar a API, o coletor quebra. O formato da Pichau é interno do Next.js, o mais sujeito a mudar. A coleta fica com status `error` em `runs`, e o Actions marca falha se nenhuma loja funcionar. Os testes usam respostas salvas, então só pegam a mudança quando elas forem atualizadas.
+- **Cloudflare.** A Pichau passa pelo Cloudflare, que pode bloquear os servidores do GitHub Actions mesmo com a página liberada no `robots.txt`. Se isso acontecer, a coleta dela fica com status `blocked`, sem afetar as outras lojas.
 - **Horário do GitHub Actions sem garantia.** O agendamento pode atrasar ou pular execuções em horários de pico, e o GitHub desliga agendamentos de repositórios públicos sem atividade há 60 dias. No começo deste projeto, o cron passou um dia sem disparar; a solução conhecida é trocar o minuto do cron e desligar e religar o workflow.
 - **O `/limite` responde com atraso.** Sem servidor ligado, o comando só é lido na execução seguinte (até cerca de 1 hora depois).
 - **Comandos num lugar só.** O PC e o Actions têm bancos separados. Se os dois rodarem sem `--dry-run`, quem rodar primeiro consome o `/limite` e o outro nunca o vê. Com o agendamento no ar, rodar localmente só com `--dry-run`.
@@ -242,7 +243,7 @@ monitor-precos-ps5/
 ## Próximos passos
 
 - Coletor do Mercado Livre, quando o app for aprovado.
-- Sondar de novo Fast Shop, Casas Bahia e Carrefour.
+- Sondar de novo Fast Shop, Casas Bahia e Carrefour, e a Terabyte quando voltar a ter PS5 em estoque.
 - Mostrar aqui o gráfico, quando o histórico tiver algumas semanas.
 
 ## Licença

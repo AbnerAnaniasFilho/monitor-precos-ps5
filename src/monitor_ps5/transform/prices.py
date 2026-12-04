@@ -41,6 +41,28 @@ def brl_to_cents(text: str) -> int:
     return to_cents(text)
 
 
+def card_installment_total(
+    card_price_cents: int, installments: int, installment_value_cents: int
+) -> tuple[int, bool]:
+    """Total parcelado no cartão e se o parcelamento é sem juros: (total, sem_juros).
+
+    As lojas mostram a parcela arredondada. R$ 4.649,07 em 10x aparece como
+    "10x de R$ 464,90" (soma R$ 4.649,00) e R$ 8.999,99 em 12x como
+    "12x de R$ 750,00" (soma R$ 9.000,00). Por isso há tolerância de 1 centavo por
+    parcela: dentro dela, o parcelamento é sem juros e o total é o preço no cartão.
+    Se a soma passa disso, há juros, e o total é a soma das parcelas.
+
+    Exemplos:
+        (464907, 10, 46490) -> (464907, True)
+        (899999, 12, 75000) -> (899999, True)
+        (100000, 12, 9500)  -> (114000, False)
+    """
+    summed = installments * installment_value_cents
+    if summed <= card_price_cents + installments:
+        return card_price_cents, True
+    return summed, False
+
+
 def cents_to_brl(cents: int) -> str:
     """Formata centavos como preço brasileiro, para exibir: 349990 -> "R$ 3.499,90".
 

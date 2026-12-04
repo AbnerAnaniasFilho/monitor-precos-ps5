@@ -18,7 +18,7 @@ from bs4 import BeautifulSoup
 from monitor_ps5.collectors.base import Collector, ParseError
 from monitor_ps5.http_client import HttpClient
 from monitor_ps5.models import Offer
-from monitor_ps5.transform.prices import brl_to_cents, to_cents
+from monitor_ps5.transform.prices import brl_to_cents, card_installment_total, to_cents
 
 logger = logging.getLogger(__name__)
 
@@ -102,12 +102,9 @@ def _to_offer(product: dict[str, Any], collected_at: datetime) -> Offer:
     installment_total = None
     interest_free = None
     if installments is not None and installment_value is not None:
-        summed = installments * installment_value
-        # A loja arredonda a parcela para baixo: R$ 4.649,07 em 10x aparece como
-        # "10x de R$ 464,90" (soma R$ 4.649,00). Por isso a tolerância de 1 centavo
-        # por parcela. Se a soma passa disso, há juros, e o total é a soma.
-        interest_free = summed <= card_price + installments
-        installment_total = card_price if interest_free else summed
+        installment_total, interest_free = card_installment_total(
+            card_price, installments, installment_value
+        )
 
     return Offer(
         store=STORE,
