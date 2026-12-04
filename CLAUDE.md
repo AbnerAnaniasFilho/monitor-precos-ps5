@@ -78,7 +78,7 @@ Dependências: `httpx`, `beautifulsoup4`, `lxml`, `SQLAlchemy`, `python-dotenv`,
   - Código de saída: 0 ok, 1 sem preço parcelado no histórico, 2 erro (configuração, banco sem as tabelas, `--db` que não existe — conferido antes, porque o SQLite criaria um banco vazio).
 - **Mercado Livre:** o endpoint público `/sites/MLB/search` responde 403 (conferido em 30/11/2026). Usar os endpoints de catálogo (`/products/search`, `/products/{id}/items`) com token de aplicativo (client_credentials). A criação de app passa por análise do Mercado Livre: pedido enviado em 30/11/2026 (uso pessoal, só leitura), aguardando aprovação. Por isso a etapa 2 virou o KaBuM!.
 
-## Estrutura do projeto (planejada)
+## Estrutura do projeto
 
 ```
 monitor-precos-ps5/
@@ -119,5 +119,6 @@ monitor-precos-ps5/
 | 9 | Coletor Amazon | descartada (API só para afiliado com vendas; termos proíbem robôs) |
 | 10 | Coletor Mercado Livre (quando o app for aprovado) | |
 | 11 | Gráfico do histórico (`python -m monitor_ps5.plot`) | feito |
-| 12 | README final com Mermaid e limitações | |
+| 12 | README final com Mermaid e limitações | feito |
 | depois | Fast Shop (sondar de novo); Casas Bahia e Carrefour só se pararem de bloquear | |
+| depois | Gráfico no README (`docs/historico.png`, o `.gitignore` já libera) quando houver algumas semanas de histórico | |

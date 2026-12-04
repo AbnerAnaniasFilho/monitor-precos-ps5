@@ -1,8 +1,129 @@
 # Monitor de preços do PS5
 
-Pipeline de dados que acompanha, de hora em hora, o preço do PlayStation 5 nas principais lojas online do Brasil, guarda o histórico num banco de dados e avisa no Telegram quando o **total parcelado no cartão** fica igual ou abaixo de um limite definido por mim.
+[![CI](https://github.com/AbnerAnaniasFilho/monitor-precos-ps5/actions/workflows/ci.yml/badge.svg)](https://github.com/AbnerAnaniasFilho/monitor-precos-ps5/actions/workflows/ci.yml)
 
-> Em construção. A documentação completa (arquitetura, diagrama e limitações conhecidas) entra ao longo das próximas etapas.
+Pipeline de dados que acompanha, de hora em hora, o preço do PlayStation 5 novo em lojas online do Brasil, guarda o histórico num banco de dados e avisa no Telegram quando o **total parcelado no cartão** fica igual ou abaixo de um limite definido por mim.
+
+É um projeto de portfólio para estudar engenharia de dados de ponta a ponta: extração de sites e APIs, limpeza e classificação dos dados, modelagem e carga em banco, agendamento, testes automatizados e CI.
+
+## O que ele faz
+
+- Coleta os consoles do **KaBuM!** e da **Americanas** (incluindo a Magazine Luiza, que vende lá como lojista).
+- Separa console de acessório, descarta usados, recondicionados, vitrine e importados, e identifica o modelo: Slim Digital, Slim com leitor, original ou Pro.
+- Guarda cada oferta de cada coleta: preço à vista (Pix), parcelamento e total no cartão.
+- Avisa no Telegram quando o total parcelado fica dentro do limite, sem repetir o mesmo alerta.
+- Aceita o comando `/limite 3.200` no Telegram, para trocar o limite sem mexer no código.
+- Gera um gráfico do menor preço de cada modelo ao longo do tempo.
+- Roda sozinho no GitHub Actions, sem servidor e sem custo.
+
+Exemplo de alerta (valores ilustrativos):
+
+```text
+🎮 PS5 Slim Digital dentro do seu limite!
+
+💳 R$ 3.499,90 no cartão (10x de R$ 349,99 sem juros)
+💰 R$ 3.149,91 à vista
+🏪 KaBuM!
+🎯 Seu limite: R$ 3.500,00
+
+Console Sony PlayStation 5 Edição Digital Slim   (link para a página da loja)
+```
+
+### Por que o total parcelado?
+
+Muitas lojas anunciam um preço baixo que só vale no Pix. Para quem compra parcelado, o número que importa é quanto vai pagar no fim: 10x de R$ 350 são R$ 3.500. Por isso o alerta olha o total no cartão. O preço à vista também fica guardado no histórico.
+
+## Arquitetura
+
+```mermaid
+flowchart TD
+    cron["GitHub Actions<br/>de hora em hora"] --> restore["Baixa o banco SQLite<br/>da branch dados"]
+    restore --> commands["Lê os comandos do Telegram<br/>(/limite)"]
+    commands --> extract
+
+    subgraph store["Para cada loja"]
+        extract["Extração<br/>KaBuM!: JSON da página<br/>Americanas: API pública da VTEX"]
+        transform["Transformação<br/>classifica o modelo e descarta usados,<br/>acessórios e outros vendedores"]
+        load["Carga<br/>tabelas runs e price_history"]
+        rule{"Total no cartão ≤ limite<br/>e alerta novo?"}
+        extract --> transform --> load --> rule
+    end
+
+    rule -- sim --> telegram["Alerta no Telegram<br/>e registro em alerts_sent"]
+    rule -- não --> save
+    telegram --> save["Guarda o banco na branch dados<br/>e um backup como artefato"]
+```
+
+- **Extração** ([`collectors/`](src/monitor_ps5/collectors)): um coletor por loja, todos com a mesma interface. O KaBuM! entrega os produtos num JSON dentro da própria página (`__NEXT_DATA__`), mais estável que ler o HTML com seletores CSS. A Americanas tem uma API pública de catálogo (plataforma VTEX). O cliente HTTP ([`http_client.py`](src/monitor_ps5/http_client.py)) respeita o `robots.txt`, espera entre as requisições e só tenta de novo em erros temporários (timeout, 429, 5xx), com espera crescente.
+- **Transformação** ([`transform/`](src/monitor_ps5/transform)): converte os preços para centavos e classifica cada título em um modelo de console ou em descarte ([`classifier.py`](src/monitor_ps5/transform/classifier.py)).
+- **Carga** ([`storage/`](src/monitor_ps5/storage)): SQLAlchemy Core. Todo acesso ao banco passa por [`repository.py`](src/monitor_ps5/storage/repository.py); o resto do código não escreve SQL.
+- **Alerta** ([`alerts/`](src/monitor_ps5/alerts)): a regra é uma função pura ([`rules.py`](src/monitor_ps5/alerts/rules.py)), fácil de testar. O envio usa a API HTTP do Telegram diretamente, sem biblioteca.
+- **Orquestração** ([`pipeline.py`](src/monitor_ps5/pipeline.py)): roda uma loja de cada vez, isoladas (a falha de uma não derruba as outras), registra cada execução em `runs` com status `ok`, `blocked` ou `error` e escreve os logs em JSON.
+
+### Modelo de dados
+
+```mermaid
+erDiagram
+    runs ||--o{ price_history : "coleta"
+    runs ||--o{ alerts_sent : "dispara"
+    runs {
+        int id PK
+        string store
+        datetime started_at
+        datetime finished_at
+        string status "running, ok, blocked ou error"
+        int offers_count
+        text error_message
+    }
+    price_history {
+        int id PK
+        int run_id FK
+        string offer_key "loja:id do produto"
+        string seller
+        string model
+        int cash_price_cents
+        int installments
+        int installment_total_cents
+        datetime collected_at
+    }
+    alerts_sent {
+        int id PK
+        int run_id FK
+        string offer_key
+        int installment_total_cents
+        int price_limit_cents
+        datetime sent_at
+    }
+    settings {
+        string key PK
+        text value
+        datetime updated_at
+    }
+```
+
+- `runs`: uma linha por loja em cada execução. Mostra a saúde do pipeline (quais lojas deram certo, quais bloquearam) e diz qual foi a última coleta bem-sucedida.
+- `price_history`: o histórico, uma linha por oferta em cada coleta (a tabela tem também título, link e valor da parcela).
+- `alerts_sent`: os alertas enviados, para não repetir.
+- `settings`: chave e valor, como o limite definido pelo `/limite`.
+
+## Decisões técnicas
+
+- **Dinheiro em centavos inteiros.** `float` não representa valores como 0,1 com exatidão; em centavos, `349990` é sempre R$ 3.499,90.
+- **Datas em UTC no banco**, convertidas para o horário de Brasília só na hora de mostrar. O gráfico agrupa pelo dia daqui: em UTC, a coleta das 22h já seria o dia seguinte.
+- **SQLAlchemy Core**, sem ORM: as consultas continuam visíveis no código, e o mesmo código gera o SQL do SQLite e do Postgres.
+- **Banco numa branch do próprio repositório.** O GitHub Actions não guarda arquivos entre uma execução e outra. A branch `dados` tem sempre um único commit, montado com `git commit-tree` e enviado com `push --force` ([`save_db.sh`](scripts/save_db.sh)), para o repositório não crescer a cada hora; o histórico já fica dentro do banco. Um artefato com retenção de 7 dias serve de backup.
+- **Alerta sem repetição.** A mesma oferta só gera alerta de novo se o total cair abaixo do último valor avisado, ou se ela tinha saído e voltou (comparando com a última coleta que deu certo; coleta bloqueada não conta como "sumiu"). O alerta só é registrado depois que o Telegram confirma o envio: se falhar, é tentado de novo na hora seguinte.
+- **Comandos do Telegram por polling**, porque o monitor não fica ligado para receber webhooks. O ponto de leitura das mensagens só avança depois da resposta: se algo falhar no meio, o comando é tratado de novo, e repetir um `/limite` não causa problema.
+- **Coleta respeitosa.** O monitor respeita o `robots.txt`, espera entre as requisições e não tenta burlar proteção contra robôs. Loja que bloqueia fica de fora (veja as [limitações](#limitações-conhecidas)).
+- **Testes sem rede.** Os coletores são testados com páginas e respostas reais salvas em [`tests/fixtures/`](tests/fixtures), e o HTTP é simulado com `httpx.MockTransport`.
+- **Logs em JSON**, uma linha por evento, fáceis de filtrar nos logs do Actions.
+
+## Regras de negócio
+
+- Modelos acompanhados: PS5 Slim Digital, Slim com leitor, original e Pro, incluindo kits com jogo. Console novo cujo título não diz o modelo entra como "modelo não informado".
+- Ficam de fora: usados, recondicionados, vitrine, acessórios (controle, leitor de disco, PlayStation Portal) e importados. Ofertas abaixo de R$ 1.500 são descartadas como provável acessório.
+- Nos marketplaces só valem a própria loja e os vendedores escolhidos no [`config.toml`](config.toml).
+- O limite padrão fica no `config.toml`; o `/limite` do Telegram tem prioridade sobre ele.
 
 ## Como rodar localmente
 
@@ -11,14 +132,115 @@ Pré-requisito: [Anaconda](https://www.anaconda.com/) ou Miniconda. No Anaconda 
 ```
 conda create -n monitor-ps5 python=3.12
 conda activate monitor-ps5
-pip install -e ".[dev]"
+pip install -e ".[dev,plot]"
 copy .env.example .env
 ```
 
-Verificações:
+No Linux ou no macOS, use `cp` no lugar de `copy`. O `plot` instala o pandas e o matplotlib, que só o gráfico usa.
+
+Coleta sem Telegram (os alertas só aparecem no log):
 
 ```
-ruff check .
+python -m monitor_ps5 --dry-run
+python -m monitor_ps5 --dry-run --store kabum
+```
+
+O banco fica em `data/monitor.db` e é criado na primeira execução. Outras opções: `--loop` repete a coleta a cada `interval_minutes` do `config.toml`, e `-v` mostra os logs de depuração. Código de saída: 0 se pelo menos uma loja deu certo, 1 se nenhuma deu, 2 para erro de configuração.
+
+### Telegram
+
+1. Crie um bot com o [@BotFather](https://t.me/BotFather) e coloque o token em `TELEGRAM_BOT_TOKEN`, no `.env`.
+2. Mande uma mensagem qualquer para o bot e rode `python scripts/telegram_check.py`: ele mostra o seu `chat_id`. Coloque-o em `TELEGRAM_CHAT_ID`.
+3. Rode o script de novo para receber um alerta de teste.
+
+Depois disso, `python -m monitor_ps5` (sem `--dry-run`) envia os alertas de verdade. Comandos aceitos no chat, só do `TELEGRAM_CHAT_ID` configurado:
+
+| Comando | O que faz |
+|---|---|
+| `/limite` | mostra o limite em uso |
+| `/limite 3.200,50` | troca o limite (vírgula só nos centavos) |
+| `/limite padrao` | volta ao limite do `config.toml` |
+
+### Gráfico
+
+```
+python -m monitor_ps5.plot
+python -m monitor_ps5.plot --daily
+```
+
+Gera o `historico_precos.png` com o menor total parcelado de cada modelo por hora (ou por dia, com `--daily`) e a linha do limite em uso.
+
+Para usar o banco que o GitHub Actions guardou (no cmd; no PowerShell 5.1, o `>` corrompe arquivos binários):
+
+```
+git fetch origin dados
+git show origin/dados:monitor.db > data\actions.db
+python -m monitor_ps5.plot --db data\actions.db
+```
+
+## GitHub Actions
+
+- [`ci.yml`](.github/workflows/ci.yml): a cada push e pull request, roda `ruff format --check`, `ruff check` e `pytest`.
+- [`collect.yml`](.github/workflows/collect.yml): coleta de hora em hora (ou na hora, pelo botão **Run workflow**), baixando o banco da branch `dados` antes e guardando depois.
+
+Para rodar num fork, cadastre `TELEGRAM_BOT_TOKEN` e `TELEGRAM_CHAT_ID` em *Settings → Secrets and variables → Actions*.
+
+## Testes e qualidade
+
+```
 ruff format --check .
+ruff check .
 pytest
 ```
+
+São mais de 200 testes, nenhum acessa a rede. Os do gráfico são pulados se o pandas e o matplotlib não estiverem instalados.
+
+## Estrutura
+
+```
+monitor-precos-ps5/
+├── config.toml               # limite, lojas, vendedores aceitos, timeouts
+├── .env.example              # modelo do .env (segredos)
+├── src/monitor_ps5/
+│   ├── __main__.py           # python -m monitor_ps5 [--dry-run] [--store kabum] [--loop]
+│   ├── config.py
+│   ├── models.py             # Offer e ConsoleModel
+│   ├── http_client.py        # retry, robots.txt, espera entre requisições
+│   ├── logging_setup.py      # logs em JSON
+│   ├── collectors/           # um arquivo por loja: kabum.py, americanas.py
+│   ├── transform/            # prices.py, classifier.py
+│   ├── storage/              # schema.py, repository.py
+│   ├── alerts/               # rules.py, telegram.py, commands.py
+│   ├── pipeline.py
+│   └── plot.py               # python -m monitor_ps5.plot
+├── scripts/                  # restore_db.sh e save_db.sh (Actions), telegram_check.py
+├── tests/                    # pytest; fixtures/ com respostas reais das lojas
+└── .github/workflows/        # ci.yml, collect.yml
+```
+
+## Limitações conhecidas
+
+- **Poucas lojas.** Em sondagens de dezembro de 2026, Magazine Luiza, Casas Bahia e Carrefour responderam 403 (proteção contra robôs) e a Fast Shop respondeu 503; coletar delas exigiria burlar a proteção. A Magalu entra pela Americanas, onde vende como lojista. A Amazon ficou de fora: a API de produtos só libera acesso a afiliados com vendas recentes, e os termos de uso proíbem robôs. O Mercado Livre exige um app aprovado, que ainda está em análise.
+- **Sites mudam.** Se o KaBuM! mudar o JSON da página ou a VTEX mudar a API, o coletor quebra. A coleta fica com status `error` em `runs`, e o Actions marca falha se nenhuma loja funcionar. Os testes usam respostas salvas, então só pegam a mudança quando elas forem atualizadas.
+- **Horário do GitHub Actions sem garantia.** O agendamento pode atrasar ou pular execuções em horários de pico, e o GitHub desliga agendamentos de repositórios públicos sem atividade há 60 dias. No começo deste projeto, o cron passou um dia sem disparar; a solução conhecida é trocar o minuto do cron e desligar e religar o workflow.
+- **O `/limite` responde com atraso.** Sem servidor ligado, o comando só é lido na execução seguinte (até cerca de 1 hora depois).
+- **Comandos num lugar só.** O PC e o Actions têm bancos separados. Se os dois rodarem sem `--dry-run`, quem rodar primeiro consome o `/limite` e o outro nunca o vê. Com o agendamento no ar, rodar localmente só com `--dry-run`.
+- **Classificação pelo título.** A regra se baseia em palavras e pode errar com títulos fora do padrão. O "825 GB" existe tanto no PS5 original quanto no Slim Digital de 2025, então o original só é reconhecido pelo código CFI-1xxx. O preço mínimo de R$ 1.500 é a segunda linha de defesa contra acessórios.
+- **O total não inclui frete**, nem preço de assinatura (KaBuM! Prime) ou cupons. Na Americanas, o parcelamento considerado é o de Visa ou Mastercard; o cartão da loja fica de fora.
+- **Sem migrações de banco.** As tabelas são criadas com `create_all`, que não altera tabelas existentes: mudar o schema exige ajustar o banco à mão (ou adotar o Alembic).
+- **Testado só com SQLite.** Com SQLAlchemy Core, trocar para Postgres deve exigir só a `DATABASE_URL` e o driver (`psycopg`), mas isso não foi testado.
+
+## O que aprendi
+
+- **Dinheiro não é `float`.** Em Python, `0.1 + 0.2` dá `0.30000000000000004`. Guardando centavos em números inteiros, esse tipo de erro some do histórico e da comparação com o limite.
+- **Datas sempre em UTC.** O SQLite não guarda fuso horário, então o banco grava tudo em UTC e devolve as datas com o fuso. A conversão para o horário de Brasília só acontece na hora de mostrar.
+- **Idempotência.** Tratar o mesmo `/limite 3.200` duas vezes deixa o sistema igual a tratar uma vez. Foi isso que me deixou avançar a leitura das mensagens do Telegram só depois de responder: na dúvida, o comando é tratado de novo, sem efeito colateral.
+- **pandas.** Escrevi a função que transforma o histórico (uma linha por oferta) numa tabela com o menor preço de cada modelo por hora, usando `dropna`, `dt.floor` e `pivot_table`, que é um `GROUP BY` com `MIN` em que os modelos viram colunas.
+- **Git além do `add` e do `commit`.** Para guardar o banco sem o repositório crescer a cada hora, o Actions monta o commit com `hash-object`, `mktree` e `commit-tree`.
+- **Coletar dados com responsabilidade.** Ler o `robots.txt`, preferir APIs e dados estruturados a seletores CSS e aceitar que uma loja fica de fora quando bloqueia robôs.
+
+## Próximos passos
+
+- Coletor do Mercado Livre, quando o app for aprovado.
+- Sondar de novo Fast Shop, Casas Bahia e Carrefour.
+- Mostrar aqui o gráfico, quando o histórico tiver algumas semanas.
