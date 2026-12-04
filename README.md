@@ -244,3 +244,7 @@ monitor-precos-ps5/
 - Coletor do Mercado Livre, quando o app for aprovado.
 - Sondar de novo Fast Shop, Casas Bahia e Carrefour.
 - Mostrar aqui o gráfico, quando o histórico tiver algumas semanas.
+
+## Licença
+
+[MIT](LICENSE): pode usar, copiar e modificar o código, desde que mantenha o aviso de copyright.
