@@ -7,6 +7,13 @@
 # e voltar a este valor com /limite padrao.
 price_limit = 3500.00
 
+# Aviso de "voltou ao estoque", com qualquer preço: um modelo que faltou numa
+# loja por pelo menos restock_min_missed_runs coletas seguidas (das que deram
+# certo) e voltou. Com 1, qualquer sumiço conta; o KaBuM! tira e põe ofertas
+# com frequência, e no histórico real 2 evitou avisos repetidos.
+restock_alerts = true
+restock_min_missed_runs = 2
+
 [collection]
 # Intervalo do modo local contínuo (python -m monitor_ps5 --loop).
 # No GitHub Actions o horário fica no workflow (.github/workflows/collect.yml),

@@ -27,6 +27,8 @@ class StoreConfig:
 @dataclass(frozen=True)
 class Config:
     price_limit_cents: int
+    restock_alerts: bool
+    restock_min_missed_runs: int
     interval_minutes: int
     timeout_seconds: float
     max_retries: int
@@ -63,6 +65,10 @@ def load_config(
     try:
         return Config(
             price_limit_cents=to_cents(alert["price_limit"]),
+            restock_alerts=bool(alert.get("restock_alerts", False)),
+            restock_min_missed_runs=_at_least_one(
+                alert.get("restock_min_missed_runs", 2), "restock_min_missed_runs"
+            ),
             interval_minutes=int(collection["interval_minutes"]),
             timeout_seconds=float(collection["timeout_seconds"]),
             max_retries=int(collection["max_retries"]),
@@ -84,6 +90,13 @@ def load_config(
         raise ConfigError(f"{path}: falta a chave {exc}") from None
     except ValueError as exc:
         raise ConfigError(f"{path}: valor inválido ({exc})") from None
+
+
+def _at_least_one(value: Any, name: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise ValueError(f"{name} precisa ser pelo menos 1")
+    return number
 
 
 def _section(raw: dict[str, Any], name: str) -> dict[str, Any]:

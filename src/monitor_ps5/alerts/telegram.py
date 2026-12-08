@@ -63,22 +63,32 @@ class TelegramBot:
 
 
 def format_alert(offer: Offer, price_limit_cents: int) -> str:
-    """Monta o texto do alerta, em HTML (o Telegram aceita tags simples como <b> e <a>)."""
+    """Monta o texto do alerta de preço, em HTML (o Telegram aceita tags simples como <b> e <a>)."""
     if offer.model is None or offer.installment_total_cents is None:
         raise ValueError("o alerta precisa de uma oferta classificada e com total parcelado")
+    return _format(f"🎮 <b>{offer.model.label}</b> dentro do seu limite!", offer, price_limit_cents)
 
+
+def format_restock_alert(offer: Offer, price_limit_cents: int, seen_before: bool) -> str:
+    """Monta o aviso de volta ao estoque, com a oferta mais barata do modelo na loja.
+
+    `seen_before` diz se o modelo já tinha aparecido nesta loja: se não, ele não
+    "voltou", e sim apareceu pela primeira vez.
+    """
+    if offer.model is None:
+        raise ValueError("o aviso precisa de uma oferta classificada")
+    event = "voltou ao estoque" if seen_before else "apareceu no estoque"
+    return _format(f"📦 <b>{offer.model.label}</b> {event}!", offer, price_limit_cents)
+
+
+def _format(headline: str, offer: Offer, price_limit_cents: int) -> str:
+    """Corpo comum dos dois avisos: preços, loja, limite e link."""
     store = STORE_NAMES.get(offer.store, offer.store)
-    installments = ""
-    if offer.installments and offer.installment_value_cents:
-        installments = f" ({offer.installments}x de {cents_to_brl(offer.installment_value_cents)}"
-        if offer.interest_free is not None:
-            installments += " sem juros" if offer.interest_free else " com juros"
-        installments += ")"
-
-    lines = [
-        f"🎮 <b>{offer.model.label}</b> dentro do seu limite!",
-        "",
-        f"💳 <b>{cents_to_brl(offer.installment_total_cents)}</b> no cartão{installments}",
+    lines = [headline, ""]
+    if offer.installment_total_cents is not None:
+        total = cents_to_brl(offer.installment_total_cents)
+        lines.append(f"💳 <b>{total}</b> no cartão{_installments_text(offer)}")
+    lines += [
         f"💰 {cents_to_brl(offer.cash_price_cents)} à vista",
         f"🏪 {html.escape(store)}",
     ]
@@ -91,3 +101,13 @@ def format_alert(offer: Offer, price_limit_cents: int) -> str:
         f'<a href="{html.escape(offer.url)}">{html.escape(offer.title)}</a>',
     ]
     return "\n".join(lines)
+
+
+def _installments_text(offer: Offer) -> str:
+    """Ex.: " (10x de R$ 349,90 sem juros)", ou "" se a loja não informou as parcelas."""
+    if not (offer.installments and offer.installment_value_cents):
+        return ""
+    text = f" ({offer.installments}x de {cents_to_brl(offer.installment_value_cents)}"
+    if offer.interest_free is not None:
+        text += " sem juros" if offer.interest_free else " com juros"
+    return text + ")"

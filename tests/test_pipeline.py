@@ -258,3 +258,110 @@ def test_falha_ao_guardar_o_bruto_nao_derruba_a_coleta(repo, bot, tmp_path, capl
     assert resultado == {"kabum": RunStatus.OK}
     assert len(bot.mensagens) == 1
     assert "falha ao guardar as respostas brutas" in caplog.messages
+
+
+# --- Volta ao estoque -------------------------------------------------------
+
+ACIMA_DO_LIMITE = 380000  # o aviso de estoque sai com qualquer preço
+
+
+def com_aviso_de_estoque(repo, bot, **opcoes) -> Pipeline:
+    return Pipeline(
+        repo, bot, LIMITE, PRECO_MINIMO, clock=Relogio(), restock_min_missed_runs=2, **opcoes
+    )
+
+
+def coletas(pipeline: Pipeline, *execucoes) -> None:
+    """Roda uma coleta do KaBuM! por item: lista de ofertas ou exceção (ex.: bloqueio)."""
+    for execucao in execucoes:
+        if isinstance(execucao, Exception):
+            pipeline.run([ColetorFalso(error=execucao)])
+        else:
+            pipeline.run([ColetorFalso(offers=execucao)])
+
+
+def slim(codigo: str = "1", total: int = ACIMA_DO_LIMITE, **alteracoes) -> Offer:
+    return oferta(codigo, total, **alteracoes)
+
+
+def test_modelo_que_faltou_2_coletas_e_voltou_avisa_uma_vez(repo, bot):
+    pipeline = com_aviso_de_estoque(repo, bot)
+    coletas(pipeline, [slim()], [], [], [slim()])
+
+    assert len(bot.mensagens) == 1
+    assert bot.mensagens[0].startswith("📦 <b>PS5 Slim Digital</b> voltou ao estoque!")
+    assert "R$ 3.800,00" in bot.mensagens[0]  # acima do limite, e mesmo assim avisa
+
+    coletas(pipeline, [slim()], [slim()])
+    assert len(bot.mensagens) == 1  # continua em estoque: não repete
+
+
+def test_falta_de_uma_coleta_so_nao_avisa(bot, repo):
+    coletas(com_aviso_de_estoque(repo, bot), [slim()], [], [slim()])
+    assert bot.mensagens == []
+
+
+def test_coleta_bloqueada_nao_conta_como_falta(bot, repo):
+    coletas(com_aviso_de_estoque(repo, bot), [slim()], [], BlockedError("HTTP 403"), [slim()])
+    assert bot.mensagens == []
+
+
+def test_modelo_novo_na_loja_apareceu_no_estoque(bot, repo):
+    pro = slim("9", title="Console PlayStation 5 Pro 2TB")
+    coletas(com_aviso_de_estoque(repo, bot), [slim()], [slim()], [slim(), pro])
+
+    assert len(bot.mensagens) == 1
+    assert bot.mensagens[0].startswith("📦 <b>PS5 Pro</b> apareceu no estoque!")
+
+
+def test_primeiras_coletas_da_loja_nao_avisam(bot, repo):
+    coletas(com_aviso_de_estoque(repo, bot), [slim()], [slim()])
+    assert bot.mensagens == []
+
+
+def test_aviso_mostra_a_oferta_mais_barata_do_modelo(bot, repo):
+    caro, barato = slim("1", total=390000), slim("2", total=381000)
+    coletas(com_aviso_de_estoque(repo, bot), [], [], [caro, barato])
+
+    [mensagem] = bot.mensagens
+    assert "R$ 3.810,00" in mensagem
+    assert "/produto/2/" in mensagem
+    assert repo.last_restock_alert_run_ids("kabum") == {"ps5_slim_digital": 3}
+
+
+def test_falha_no_telegram_tenta_o_aviso_de_estoque_de_novo(repo):
+    coletas(com_aviso_de_estoque(repo, BotFalso(falhar=True)), [slim()], [], [], [slim()])
+    assert repo.last_restock_alert_run_ids("kabum") == {}  # o envio falhou: nada registrado
+
+    bot = BotFalso()
+    coletas(com_aviso_de_estoque(repo, bot), [slim()], [slim()])
+    assert len(bot.mensagens) == 1  # tentou de novo na execução seguinte, e só uma vez
+    assert "voltou ao estoque" in bot.mensagens[0]
+
+
+def test_preco_no_limite_e_volta_ao_estoque_sao_avisos_separados(bot, repo):
+    coletas(com_aviso_de_estoque(repo, bot), [slim(total=340000)], [], [])
+    assert len(bot.mensagens) == 1  # o alerta de preço da primeira coleta
+
+    coletas(com_aviso_de_estoque(repo, bot), [slim(total=340000)])
+    novas = bot.mensagens[1:]
+    assert len(novas) == 2
+    assert any("dentro do seu limite" in m for m in novas)
+    assert any("voltou ao estoque" in m for m in novas)
+
+
+def test_aviso_de_estoque_desligado(bot, repo):
+    coletas(Pipeline(repo, bot, LIMITE, PRECO_MINIMO), [slim()], [], [], [slim()])
+    assert bot.mensagens == []
+
+
+def test_aviso_de_estoque_em_dry_run_so_vai_para_o_log(repo, caplog):
+    caplog.set_level("INFO")
+    pipeline = com_aviso_de_estoque(repo, None, dry_run=True)
+    coletas(pipeline, [slim()], [], [], [slim()])
+
+    [aviso] = [r for r in caplog.records if getattr(r, "kind", None) == "restock"]
+    assert aviso.getMessage() == "alerta (dry-run, não enviado)"
+    assert "voltou ao estoque" in aviso.text
+    assert caplog.records[-1].restock_alerts == 1  # contado em "coleta concluída"
+    assert repo.last_restock_alert_run_ids("kabum") == {}  # mas não registrado

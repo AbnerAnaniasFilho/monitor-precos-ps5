@@ -8,6 +8,8 @@ from monitor_ps5.config import ConfigError, StoreConfig, load_config
 CONFIG_COMPLETA = """
 [alert]
 price_limit = 3500.00
+restock_alerts = true
+restock_min_missed_runs = 3
 
 [collection]
 interval_minutes = 60
@@ -45,6 +47,8 @@ def test_le_o_config_toml_e_as_variaveis_de_ambiente(tmp_path, monkeypatch):
     config = load_config(escrever(tmp_path, CONFIG_COMPLETA), env_path=None)
 
     assert config.price_limit_cents == 350000  # reais no arquivo, centavos no código
+    assert config.restock_alerts is True
+    assert config.restock_min_missed_runs == 3
     assert config.min_sane_price_cents == 150000
     assert config.interval_minutes == 60
     assert config.save_raw_responses is True
@@ -54,6 +58,21 @@ def test_le_o_config_toml_e_as_variaveis_de_ambiente(tmp_path, monkeypatch):
     }
     assert config.telegram_bot_token == "123:abc"
     assert config.telegram_chat_id == "42"
+
+
+def test_aviso_de_estoque_desligado_e_com_minimo_2_se_as_chaves_faltarem(tmp_path):
+    sem_chaves = CONFIG_COMPLETA.replace("restock_alerts = true\n", "").replace(
+        "restock_min_missed_runs = 3\n", ""
+    )
+    config = load_config(escrever(tmp_path, sem_chaves), env_path=None)
+    assert config.restock_alerts is False
+    assert config.restock_min_missed_runs == 2
+
+
+def test_minimo_de_coletas_sem_o_modelo_precisa_ser_pelo_menos_1(tmp_path):
+    texto = CONFIG_COMPLETA.replace("restock_min_missed_runs = 3", "restock_min_missed_runs = 0")
+    with pytest.raises(ConfigError, match="pelo menos 1"):
+        load_config(escrever(tmp_path, texto), env_path=None)
 
 
 def test_camada_bruta_fica_desligada_se_a_chave_faltar(tmp_path):
@@ -104,5 +123,7 @@ def test_o_config_toml_do_projeto_e_valido():
     config = load_config(projeto / "config.toml", env_path=None)
     assert config.stores["kabum"].enabled
     assert config.save_raw_responses
+    assert config.restock_alerts
+    assert config.restock_min_missed_runs == 2
     assert config.stores["americanas"].allowed_sellers == ("AMERICANAS SA", "Magazine Luiza")
     assert "pichau" in config.stores  # desligada, mas com a seção pronta para religar

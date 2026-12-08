@@ -1,8 +1,8 @@
-"""Cenários da regra de alerta. Valores em centavos: 350000 = R$ 3.500,00."""
+"""Cenários das regras de alerta. Valores em centavos: 350000 = R$ 3.500,00."""
 
 import pytest
 
-from monitor_ps5.alerts.rules import should_alert
+from monitor_ps5.alerts.rules import should_alert, should_alert_restock
 
 LIMITE = 350000
 
@@ -51,3 +51,48 @@ def test_argumentos_precisam_ter_nome():
     # números seguidos, seria fácil trocar a ordem sem perceber.
     with pytest.raises(TypeError):
         should_alert(340000, LIMITE, None, None)
+
+
+# --- Volta ao estoque -------------------------------------------------------
+
+
+def historico(desenho: str) -> list[tuple[int, bool]]:
+    """Histórico desenhado: "#" = em estoque, "." = faltou. As execuções são 1, 2, 3...
+
+    Ex.: "#.." = estava na coleta 1 e faltou nas coletas 2 e 3.
+    """
+    return [(run_id, marca == "#") for run_id, marca in enumerate(desenho, start=1)]
+
+
+@pytest.mark.parametrize(
+    ("desenho", "ultimo_aviso", "minimo", "esperado"),
+    [
+        # --- Sem falta suficiente: não avisa --------------------------------
+        pytest.param("", None, 2, False, id="primeira coleta da loja"),
+        pytest.param(".", None, 2, False, id="historico curto demais"),
+        pytest.param("##", None, 2, False, id="estava na coleta anterior"),
+        pytest.param("##.", None, 2, False, id="faltou so 1 coleta"),
+        pytest.param("#.#.#", None, 2, False, id="oscila a cada coleta"),
+        # --- Faltou o suficiente e voltou: avisa ----------------------------
+        pytest.param("#..", None, 2, True, id="faltou 2 coletas e voltou"),
+        pytest.param("#....", None, 2, True, id="faltou 4 coletas e voltou"),
+        pytest.param("..", None, 2, True, id="apareceu pela primeira vez"),
+        pytest.param("#.#.", None, 1, True, id="com minimo 1, qualquer falta conta"),
+        # --- Já avisou esta volta? ------------------------------------------
+        pytest.param("#..##", 4, 2, False, id="ja avisou esta volta"),
+        pytest.param("#..##", None, 2, True, id="envio falhou, tenta de novo"),
+        pytest.param("#..##", 1, 2, True, id="aviso anterior foi de outra volta"),
+        pytest.param("#..#..", 4, 2, True, id="nova falta depois do ultimo aviso"),
+        pytest.param("#..#.#", 4, 2, False, id="falta curta depois do aviso nao conta"),
+    ],
+)
+def test_should_alert_restock(desenho, ultimo_aviso, minimo, esperado):
+    resultado = should_alert_restock(
+        history=historico(desenho), last_alert_run_id=ultimo_aviso, min_missed_runs=minimo
+    )
+    assert resultado is esperado
+
+
+def test_restock_argumentos_precisam_ter_nome():
+    with pytest.raises(TypeError):
+        should_alert_restock(historico("#.."), None, 2)

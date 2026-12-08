@@ -100,6 +100,21 @@ alerts_sent = Table(
     Index("ix_alerts_sent_offer_key", "offer_key"),
 )
 
+# Um registro por aviso de "voltou ao estoque" enviado. A unidade é o modelo na
+# loja (não a oferta): a regra (alerts/rules.py) só avisa de novo depois de uma
+# nova falta.
+restock_alerts_sent = Table(
+    "restock_alerts_sent",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("run_id", ForeignKey("runs.id"), nullable=False),
+    Column("store", String(50), nullable=False),
+    Column("model", String(30), nullable=False),
+    Column("offer_key", String(200), nullable=False),  # a oferta mostrada no aviso
+    Column("sent_at", UtcDateTime, nullable=False),
+    Index("ix_restock_alerts_sent_store_model", "store", "model"),
+)
+
 # Catálogo da camada bruta: uma linha por resposta de loja guardada em data/raw/.
 # O conteúdo fica no arquivo (ver storage/raw.py); aqui, só o que é preciso para
 # achá-lo e conferi-lo.

@@ -168,6 +168,63 @@ def test_sem_alertas_devolve_dicionario_vazio(repo):
     assert repo.last_alerted_totals() == {}
 
 
+# --- Volta ao estoque ------------------------------------------------------
+
+
+def test_modelos_vistos_em_cada_coleta_anterior_da_loja(repo):
+    primeira = repo.start_run("kabum", AGORA)
+    repo.save_offers(
+        primeira,
+        [criar_oferta(), criar_oferta(store_product_id="636960", model=ConsoleModel.PRO)],
+    )
+    repo.finish_run(primeira, RunStatus.OK, AGORA)
+    executar_coleta(repo, "kabum", RunStatus.ERROR)  # coleta com erro não entra
+    outra_loja = executar_coleta(repo, "americanas", RunStatus.OK)
+    repo.save_offers(outra_loja, [criar_oferta(store="americanas")])
+    vazia = executar_coleta(repo, "kabum", RunStatus.OK)  # deu certo, mas sem PS5
+    atual = repo.start_run("kabum", AGORA)
+
+    assert repo.models_in_previous_runs("kabum", before_run_id=atual, limit=10) == [
+        (primeira, {"ps5_slim_digital", "ps5_pro"}),
+        (vazia, set()),
+    ]
+    assert repo.models_in_previous_runs("kabum", before_run_id=atual, limit=1) == [(vazia, set())]
+    assert repo.models_in_previous_runs("kabum", before_run_id=primeira, limit=10) == []
+
+
+def test_modelo_ja_visto_na_loja(repo):
+    primeira = repo.start_run("kabum", AGORA)
+    repo.save_offers(primeira, [criar_oferta(model=ConsoleModel.PRO)])
+    atual = repo.start_run("kabum", AGORA)
+
+    assert repo.model_seen_before("kabum", ConsoleModel.PRO, before_run_id=atual)
+    assert not repo.model_seen_before("kabum", ConsoleModel.SLIM_DISC, before_run_id=atual)
+    assert not repo.model_seen_before("americanas", ConsoleModel.PRO, before_run_id=atual)
+    assert not repo.model_seen_before("kabum", ConsoleModel.PRO, before_run_id=primeira)
+
+
+def test_ultimo_aviso_de_estoque_de_cada_modelo_na_loja(repo):
+    primeira = repo.start_run("kabum", AGORA)
+    segunda = repo.start_run("kabum", AGORA)
+    pro = criar_oferta(model=ConsoleModel.PRO)
+    repo.record_restock_alert(primeira, pro, AGORA)
+    repo.record_restock_alert(segunda, pro, AGORA)
+    repo.record_restock_alert(primeira, criar_oferta(), AGORA)
+    repo.record_restock_alert(segunda, criar_oferta(store="americanas"), AGORA)
+
+    assert repo.last_restock_alert_run_ids("kabum") == {
+        "ps5_pro": segunda,
+        "ps5_slim_digital": primeira,
+    }
+    assert repo.last_restock_alert_run_ids("pichau") == {}
+
+
+def test_nao_registra_aviso_de_estoque_sem_modelo(repo):
+    run_id = repo.start_run("kabum", AGORA)
+    with pytest.raises(ValueError, match="classificada"):
+        repo.record_restock_alert(run_id, criar_oferta(model=None), AGORA)
+
+
 # --- Camada bruta ----------------------------------------------------------
 
 

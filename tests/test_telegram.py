@@ -6,7 +6,12 @@ from datetime import UTC, datetime
 import httpx
 import pytest
 
-from monitor_ps5.alerts.telegram import TelegramBot, TelegramError, format_alert
+from monitor_ps5.alerts.telegram import (
+    TelegramBot,
+    TelegramError,
+    format_alert,
+    format_restock_alert,
+)
 from monitor_ps5.models import ConsoleModel, Offer
 
 TOKEN = "123456:TOKEN-DE-TESTE"
@@ -72,6 +77,38 @@ def test_alerta_escapa_caracteres_especiais_do_html():
 def test_alerta_exige_total_parcelado():
     with pytest.raises(ValueError):
         format_alert(criar_oferta(installment_total_cents=None), 350000)
+
+
+def test_aviso_de_volta_ao_estoque():
+    oferta = criar_oferta(installment_total_cents=469900, installment_value_cents=46990)
+    texto = format_restock_alert(oferta, price_limit_cents=350000, seen_before=True)
+    assert texto.startswith("📦 <b>PS5 Slim Digital</b> voltou ao estoque!")
+    # O corpo é o mesmo do alerta de preço: parcelas, à vista, loja, limite e link.
+    assert "<b>R$ 4.699,00</b> no cartão (10x de R$ 469,90 sem juros)" in texto
+    assert "R$ 3.299,00 à vista" in texto
+    assert "🏪 KaBuM!" in texto
+    assert "Seu limite: R$ 3.500,00" in texto
+    assert '<a href="https://www.kabum.com.br/produto/1050570/console">' in texto
+
+
+def test_aviso_de_modelo_que_nunca_tinha_aparecido_na_loja():
+    texto = format_restock_alert(criar_oferta(), 350000, seen_before=False)
+    assert "apareceu no estoque!" in texto
+    assert "voltou" not in texto
+
+
+def test_aviso_de_estoque_sem_parcelamento_mostra_so_o_preco_a_vista():
+    oferta = criar_oferta(
+        installments=None, installment_value_cents=None, installment_total_cents=None
+    )
+    texto = format_restock_alert(oferta, 350000, seen_before=True)
+    assert "no cartão" not in texto
+    assert "R$ 3.299,00 à vista" in texto
+
+
+def test_aviso_de_estoque_exige_oferta_classificada():
+    with pytest.raises(ValueError):
+        format_restock_alert(criar_oferta(model=None), 350000, seen_before=True)
 
 
 # --- Envio pela API ----------------------------------------------------------

@@ -1,9 +1,11 @@
-"""Regra de alerta: decide se uma oferta merece um aviso no Telegram.
+"""Regras de alerta: decidem se algo merece um aviso no Telegram.
 
-É uma função pura: recebe só valores e devolve True/False, sem acessar banco
-nem rede. Quem busca os valores no banco é o pipeline. Por isso ela é fácil
+São funções puras: recebem só valores e devolvem True/False, sem acessar banco
+nem rede. Quem busca os valores no banco é o pipeline. Por isso elas são fáceis
 de testar com uma tabela de cenários.
 """
+
+from collections.abc import Sequence
 
 
 def should_alert(
@@ -38,3 +40,43 @@ def should_alert(
     if last_alerted_total > current_total:
         return True
     return previous_total is None or previous_total > price_limit
+
+
+def should_alert_restock(
+    *,
+    history: Sequence[tuple[int, bool]],
+    last_alert_run_id: int | None,
+    min_missed_runs: int,
+) -> bool:
+    """Decide se um modelo que está em estoque AGORA numa loja "voltou ao estoque".
+
+    Args:
+        history: (id da execução, o modelo estava em estoque?) das coletas
+            BEM-SUCEDIDAS anteriores da loja, da mais antiga para a mais nova.
+            Coletas bloqueadas ou com erro não entram: nelas o modelo não sumiu,
+            só não foi visto.
+        last_alert_run_id: execução do último aviso de volta ao estoque deste
+            modelo nesta loja (None = nunca avisou).
+        min_missed_runs: quantas coletas seguidas o modelo precisa ter faltado
+            para a volta contar. Com 1, qualquer sumiço conta; um número maior
+            ignora ofertas que somem e voltam de uma coleta para outra.
+
+    Regra: procura, da coleta mais recente para a mais antiga, a última vez em
+    que o modelo faltou `min_missed_runs` coletas seguidas. Avisa se essa falta
+    existe e terminou depois do último aviso. Assim:
+        - sem histórico suficiente (ex.: primeira coleta da loja), não avisa;
+        - cada volta avisa uma vez só, porque o aviso fica depois da falta;
+        - se o envio falhou (nada registrado), a próxima execução tenta de novo.
+    """
+    missed = 0
+    gap_end: int | None = None  # última coleta (a mais recente) da falta que está sendo contada
+    for run_id, in_stock in reversed(history):
+        if in_stock:
+            missed, gap_end = 0, None
+            continue
+        if gap_end is None:
+            gap_end = run_id
+        missed += 1
+        if missed >= min_missed_runs:
+            return last_alert_run_id is None or last_alert_run_id < gap_end
+    return False

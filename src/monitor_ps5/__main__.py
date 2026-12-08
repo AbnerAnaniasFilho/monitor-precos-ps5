@@ -95,6 +95,9 @@ def _run_once(
             min_sane_price_cents=config.min_sane_price_cents,
             dry_run=dry_run,
             raw_archive=raw_archive,
+            restock_min_missed_runs=(
+                config.restock_min_missed_runs if config.restock_alerts else None
+            ),
         )
         results = pipeline.run(build_collectors(stores, client))
     logger.info(

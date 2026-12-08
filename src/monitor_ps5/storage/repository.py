@@ -3,20 +3,32 @@
 O resto do código não escreve SQL; se o banco mudar, só este arquivo muda.
 """
 
+from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import Engine, create_engine, delete, event, func, insert, select, update
+from sqlalchemy import (
+    Engine,
+    create_engine,
+    delete,
+    event,
+    exists,
+    func,
+    insert,
+    select,
+    update,
+)
 
-from monitor_ps5.models import Offer, RunStatus
+from monitor_ps5.models import ConsoleModel, Offer, RunStatus
 from monitor_ps5.storage.raw import RawFile
 from monitor_ps5.storage.schema import (
     alerts_sent,
     metadata,
     price_history,
     raw_responses,
+    restock_alerts_sent,
     runs,
     settings,
 )
@@ -104,6 +116,43 @@ class Repository:
         with self._engine.connect() as conn:
             return {row.offer_key: row.installment_total_cents for row in conn.execute(query)}
 
+    def models_in_previous_runs(
+        self, store: str, before_run_id: int, limit: int
+    ) -> list[tuple[int, set[str]]]:
+        """Modelos vistos em cada uma das últimas `limit` coletas bem-sucedidas da
+        loja, antes da execução atual, da mais antiga para a mais nova.
+
+        Ex.: [(3, {"ps5_pro"}), (5, set()), (8, {"ps5_pro", "ps5_slim_digital"})].
+        Coletas bloqueadas ou com erro ficam de fora, como na regra de preço.
+        """
+        last_runs = (
+            select(runs.c.id)
+            .where(runs.c.store == store, runs.c.status == RunStatus.OK, runs.c.id < before_run_id)
+            .order_by(runs.c.id.desc())
+            .limit(limit)
+        )
+        with self._engine.connect() as conn:
+            run_ids = list(conn.execute(last_runs).scalars())
+            seen = select(price_history.c.run_id, price_history.c.model).where(
+                price_history.c.run_id.in_(run_ids)
+            )
+            models: dict[int, set[str]] = defaultdict(set)
+            for row in conn.execute(seen):
+                models[row.run_id].add(row.model)
+        return [(run_id, models[run_id]) for run_id in reversed(run_ids)]
+
+    def model_seen_before(self, store: str, model: ConsoleModel, before_run_id: int) -> bool:
+        """O modelo já apareceu nesta loja em alguma coleta anterior?"""
+        query = select(
+            exists().where(
+                price_history.c.store == store,
+                price_history.c.model == model,
+                price_history.c.run_id < before_run_id,
+            )
+        )
+        with self._engine.connect() as conn:
+            return bool(conn.execute(query).scalar())
+
     def price_history_rows(self) -> list[dict[str, Any]]:
         """Todo o histórico de preços, da coleta mais antiga para a mais nova (para o gráfico)."""
         query = select(
@@ -175,6 +224,33 @@ class Repository:
         )
         with self._engine.connect() as conn:
             return {row.offer_key: row.installment_total_cents for row in conn.execute(query)}
+
+    # --- Avisos de volta ao estoque ----------------------------------------
+
+    def record_restock_alert(self, run_id: int, offer: Offer, sent_at: datetime) -> None:
+        """Registra o aviso de volta ao estoque do modelo da oferta, nesta loja."""
+        if offer.model is None:
+            raise ValueError("só dá para registrar aviso de oferta classificada")
+        with self._engine.begin() as conn:
+            conn.execute(
+                insert(restock_alerts_sent).values(
+                    run_id=run_id,
+                    store=offer.store,
+                    model=offer.model,
+                    offer_key=offer.offer_key,
+                    sent_at=sent_at,
+                )
+            )
+
+    def last_restock_alert_run_ids(self, store: str) -> dict[str, int]:
+        """Execução do último aviso de volta ao estoque de cada modelo na loja: {modelo: run_id}."""
+        query = (
+            select(restock_alerts_sent.c.model, func.max(restock_alerts_sent.c.run_id))
+            .where(restock_alerts_sent.c.store == store)
+            .group_by(restock_alerts_sent.c.model)
+        )
+        with self._engine.connect() as conn:
+            return {model: run_id for model, run_id in conn.execute(query)}
 
     # --- Configurações -----------------------------------------------------
 

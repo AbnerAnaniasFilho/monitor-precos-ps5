@@ -12,6 +12,7 @@ Pipeline de dados que acompanha, de hora em hora, o preço do PlayStation 5 novo
 - Separa console de acessório, descarta usados, recondicionados, vitrine e importados, e identifica o modelo: Slim Digital, Slim com leitor, original ou Pro.
 - Guarda cada oferta de cada coleta: preço à vista (Pix), parcelamento e total no cartão.
 - Avisa no Telegram quando o total parcelado fica dentro do limite, sem repetir o mesmo alerta.
+- Avisa também quando um modelo volta ao estoque numa loja, com qualquer preço.
 - Aceita o comando `/limite 3.200` no Telegram, para trocar o limite sem mexer no código.
 - Gera um gráfico do menor preço de cada modelo ao longo do tempo.
 - Roda sozinho no GitHub Actions, sem servidor e sem custo.
@@ -29,6 +30,8 @@ Exemplo de alerta (valores ilustrativos):
 Console Sony PlayStation 5 Edição Digital Slim   (link para a página da loja)
 ```
 
+O aviso de estoque tem o mesmo corpo, com a oferta mais barata do modelo na loja, e começa com "📦 PS5 Pro voltou ao estoque!".
+
 ### Por que o total parcelado?
 
 Muitas lojas anunciam um preço baixo que só vale no Pix. Para quem compra parcelado, o número que importa é quanto vai pagar no fim: 10x de R$ 350 são R$ 3.500. Por isso o alerta olha o total no cartão. O preço à vista também fica guardado no histórico.
@@ -45,13 +48,13 @@ flowchart TD
         extract["Extração<br/>KaBuM!: JSON da página<br/>Americanas: API pública da VTEX"]
         transform["Transformação<br/>classifica o modelo e descarta usados,<br/>acessórios e outros vendedores"]
         load["Carga<br/>tabelas runs e price_history"]
-        rule{"Total no cartão ≤ limite<br/>e alerta novo?"}
+        rule{"Total no cartão ≤ limite<br/>ou modelo voltou ao estoque?<br/>(e aviso novo)"}
         raw["Camada bruta<br/>resposta original em .gz<br/>e catálogo em raw_responses"]
         extract --> transform --> load --> rule
         extract -. "mesmo se falhar" .-> raw
     end
 
-    rule -- sim --> telegram["Alerta no Telegram<br/>e registro em alerts_sent"]
+    rule -- sim --> telegram["Aviso no Telegram e registro<br/>em alerts_sent ou<br/>restock_alerts_sent"]
     rule -- não --> save
     telegram --> save["Guarda o banco na branch dados;<br/>backup do banco e respostas brutas<br/>como artefatos"]
 ```
@@ -60,7 +63,7 @@ flowchart TD
 - **Transformação** ([`transform/`](src/monitor_ps5/transform)): converte os preços para centavos e classifica cada título em um modelo de console ou em descarte ([`classifier.py`](src/monitor_ps5/transform/classifier.py)).
 - **Carga** ([`storage/`](src/monitor_ps5/storage)): SQLAlchemy Core. Todo acesso ao banco passa por [`repository.py`](src/monitor_ps5/storage/repository.py); o resto do código não escreve SQL.
 - **Camada bruta** ([`raw.py`](src/monitor_ps5/storage/raw.py)): o cliente HTTP entrega cada página baixada (inclusive um 403) a um gravador, e no fim de cada loja o pipeline grava as respostas em arquivos `.gz` em `data/raw/<data>/<loja>/`, mesmo que a coleta tenha falhado. Serve para reprocessar o histórico se um parser tiver bug e para investigar a página que quebrou um coletor. Os coletores nem sabem que ela existe.
-- **Alerta** ([`alerts/`](src/monitor_ps5/alerts)): a regra é uma função pura ([`rules.py`](src/monitor_ps5/alerts/rules.py)), fácil de testar. O envio usa a API HTTP do Telegram diretamente, sem biblioteca.
+- **Alerta** ([`alerts/`](src/monitor_ps5/alerts)): as duas regras, de preço e de volta ao estoque, são funções puras ([`rules.py`](src/monitor_ps5/alerts/rules.py)), testadas com tabelas de cenários. O envio usa a API HTTP do Telegram diretamente, sem biblioteca.
 - **Orquestração** ([`pipeline.py`](src/monitor_ps5/pipeline.py)): roda uma loja de cada vez, isoladas (a falha de uma não derruba as outras), registra cada execução em `runs` com status `ok`, `blocked` ou `error` e escreve os logs em JSON.
 
 ### Modelo de dados
@@ -69,6 +72,7 @@ flowchart TD
 erDiagram
     runs ||--o{ price_history : "coleta"
     runs ||--o{ alerts_sent : "dispara"
+    runs ||--o{ restock_alerts_sent : "avisa"
     runs ||--o{ raw_responses : "guarda"
     runs {
         int id PK
@@ -103,6 +107,14 @@ erDiagram
         text value
         datetime updated_at
     }
+    restock_alerts_sent {
+        int id PK
+        int run_id FK
+        string store
+        string model
+        string offer_key "a oferta mostrada"
+        datetime sent_at
+    }
     raw_responses {
         int id PK
         int run_id FK
@@ -120,6 +132,7 @@ erDiagram
 - `price_history`: o histórico, uma linha por oferta em cada coleta (a tabela tem também título, link e valor da parcela).
 - `alerts_sent`: os alertas enviados, para não repetir.
 - `settings`: chave e valor, como o limite definido pelo `/limite`.
+- `restock_alerts_sent`: os avisos de volta ao estoque enviados, por modelo em cada loja.
 - `raw_responses`: o catálogo da camada bruta. O conteúdo fica no arquivo; a tabela diz de qual execução e URL ele veio, com que status e o sha256 para conferir que o arquivo volta idêntico.
 
 ## Decisões técnicas
@@ -130,6 +143,7 @@ erDiagram
 - **Banco numa branch do próprio repositório.** O GitHub Actions não guarda arquivos entre uma execução e outra. A branch `dados` tem sempre um único commit, montado com `git commit-tree` e enviado com `push --force` ([`save_db.sh`](scripts/save_db.sh)), para o repositório não crescer a cada hora; o histórico já fica dentro do banco. Um artefato com retenção de 7 dias serve de backup.
 - **Camada bruta fora do banco.** Cada execução gera uns 150 KB de respostas comprimidas: dentro do SQLite, o banco passaria de 100 MB por mês e iria inteiro para a branch `dados` a cada hora. Por isso os arquivos ficam em disco (no Actions, num artefato de 30 dias) e o banco guarda só o catálogo, o mesmo desenho de um data lake: armazenamento barato para os arquivos e uma tabela de metadados apontando para eles.
 - **Alerta sem repetição.** A mesma oferta só gera alerta de novo se o total cair abaixo do último valor avisado, ou se ela tinha saído e voltou (comparando com a última coleta que deu certo; coleta bloqueada não conta como "sumiu"). O alerta só é registrado depois que o Telegram confirma o envio: se falhar, é tentado de novo na hora seguinte.
+- **Volta ao estoque decidida com dados.** As lojas não dizem "esgotado": o KaBuM! simplesmente tira o produto da lista (a página traz a categoria inteira), e os coletores descartam itens sem estoque. Então "voltou" é o modelo reaparecer depois de faltar. Antes de escolher a regra, simulei as candidatas sobre as 23 coletas reais dos primeiros dias: contar por oferta, com uma coleta de falta, daria 8 avisos em 4 dias, porque o KaBuM! tira e põe a mesma oferta a cada coleta; contar por modelo em cada loja, com 2 coletas seguidas de falta, deu 2. A regra procura a falta mais recente e só avisa se ela terminou depois do último aviso, o que também garante a nova tentativa se o Telegram falhar.
 - **Comandos do Telegram por polling**, porque o monitor não fica ligado para receber webhooks. O ponto de leitura das mensagens só avança depois da resposta: se algo falhar no meio, o comando é tratado de novo, e repetir um `/limite` não causa problema.
 - **Coleta respeitosa.** O monitor respeita o `robots.txt`, espera entre as requisições e não tenta burlar proteção contra robôs. Loja que bloqueia fica de fora (veja as [limitações](#limitações-conhecidas)).
 - **Testes sem rede.** Os coletores são testados com páginas e respostas reais salvas em [`tests/fixtures/`](tests/fixtures), e o HTTP é simulado com `httpx.MockTransport`.
@@ -141,6 +155,7 @@ erDiagram
 - Ficam de fora: usados, recondicionados, vitrine, acessórios (controle, leitor de disco, PlayStation Portal) e importados. Ofertas abaixo de R$ 1.500 são descartadas como provável acessório.
 - Nos marketplaces só valem a própria loja e os vendedores escolhidos no [`config.toml`](config.toml).
 - O limite padrão fica no `config.toml`; o `/limite` do Telegram tem prioridade sobre ele.
+- Volta ao estoque: um modelo que faltou numa loja por pelo menos 2 coletas seguidas que deram certo (`restock_min_missed_runs`) e reapareceu. Avisa uma vez por volta, com qualquer preço, mostrando a oferta mais barata do modelo. Se o modelo nunca tinha aparecido na loja, o aviso diz "apareceu no estoque". `restock_alerts = false` desliga.
 
 ## Como rodar localmente
 
@@ -241,6 +256,7 @@ monitor-precos-ps5/
 - **Sites mudam.** Se o KaBuM! ou a Pichau mudarem o JSON da página, ou a VTEX mudar a API, o coletor quebra. O formato da Pichau é interno do Next.js, o mais sujeito a mudar. A coleta fica com status `error` em `runs`, e o Actions marca falha se nenhuma loja funcionar. Os testes usam respostas salvas, então só pegam a mudança quando elas forem atualizadas.
 - **Pichau desligada.** O `robots.txt` da Pichau libera a página de consoles, e de uma conexão residencial ela abre normalmente. Mas, na primeira coleta no GitHub Actions, o Cloudflare da loja respondeu 403 aos servidores do GitHub. As outras lojas não foram afetadas (a coleta da Pichau ficou `blocked`), e a loja foi desligada no `config.toml` para não insistir depois do bloqueio. O coletor e os testes continuam no projeto, prontos para religar.
 - **Horário do GitHub Actions sem garantia.** O agendamento pode atrasar ou pular execuções em horários de pico, e o GitHub desliga agendamentos de repositórios públicos sem atividade há 60 dias. No começo deste projeto, o cron passou um dia sem disparar; a solução conhecida é trocar o minuto do cron e desligar e religar o workflow.
+- **Estoque deduzido pela ausência.** Sem um campo "esgotado" nas lojas, um modelo que some pode ter esgotado ou só saído do ar. Com o agendamento irregular do Actions, 2 coletas podem ser muitas horas, e uma falta curta entre elas passa despercebida. Ao ligar o aviso num banco que já tem histórico, uma volta recente ainda não avisada sai na primeira execução.
 - **O `/limite` responde com atraso.** Sem servidor ligado, o comando só é lido na execução seguinte (até cerca de 1 hora depois).
 - **Comandos num lugar só.** O PC e o Actions têm bancos separados. Se os dois rodarem sem `--dry-run`, quem rodar primeiro consome o `/limite` e o outro nunca o vê. Com o agendamento no ar, rodar localmente só com `--dry-run`.
 - **Classificação pelo título.** A regra se baseia em palavras e pode errar com títulos fora do padrão. O "825 GB" existe tanto no PS5 original quanto no Slim Digital de 2025, então o original só é reconhecido pelo código CFI-1xxx. O preço mínimo de R$ 1.500 é a segunda linha de defesa contra acessórios.
@@ -257,12 +273,12 @@ monitor-precos-ps5/
 - **pandas.** Escrevi a função que transforma o histórico (uma linha por oferta) numa tabela com o menor preço de cada modelo por hora, usando `dropna`, `dt.floor` e `pivot_table`, que é um `GROUP BY` com `MIN` em que os modelos viram colunas.
 - **Git além do `add` e do `commit`.** Para guardar o banco sem o repositório crescer a cada hora, o Actions monta o commit com `hash-object`, `mktree` e `commit-tree`.
 - **Separar o dado bruto do processado.** Guardar a resposta original de cada loja, antes de qualquer leitura, permite refazer o processamento depois. Medir antes de decidir onde guardar (uns 150 KB por execução) mostrou que o banco não era o lugar: arquivos num armazenamento barato e um catálogo no banco, como num data lake.
+- **Testar a regra nos dados antes de escrever o código.** A regra óbvia para "voltou ao estoque" teria mandado 8 avisos em 4 dias, quase todos da mesma oferta indo e voltando. Simular as alternativas no histórico real mostrou o problema e o parâmetro certo antes de existir uma linha de código.
 - **Coletar dados com responsabilidade.** Ler o `robots.txt`, preferir APIs e dados estruturados a seletores CSS e aceitar que uma loja fica de fora quando bloqueia robôs.
 
 ## Próximos passos
 
 - Comando para reprocessar as respostas brutas guardadas, rodando os coletores de novo sobre elas.
-- Avisar quando um PS5 voltar ao estoque.
 - Coletor genérico que lê os dados estruturados (JSON-LD) das páginas de produto, como plano B para lojas sem API.
 - Sondar de novo Fast Shop, Casas Bahia e Carrefour, e a Terabyte quando voltar a ter PS5 em estoque.
 - Religar a Pichau se o Cloudflare deixar de bloquear o GitHub Actions.
