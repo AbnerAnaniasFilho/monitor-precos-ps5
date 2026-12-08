@@ -15,6 +15,7 @@ timeout_seconds = 15
 max_retries = 3
 delay_between_requests_seconds = 2
 min_sane_price = 1500.00
+save_raw_responses = true
 
 [stores.kabum]
 enabled = true
@@ -46,12 +47,19 @@ def test_le_o_config_toml_e_as_variaveis_de_ambiente(tmp_path, monkeypatch):
     assert config.price_limit_cents == 350000  # reais no arquivo, centavos no código
     assert config.min_sane_price_cents == 150000
     assert config.interval_minutes == 60
+    assert config.save_raw_responses is True
     assert config.stores == {
         "kabum": StoreConfig(enabled=True, allowed_sellers=("KaBuM!", "Magalu")),
         "americanas": StoreConfig(enabled=False),
     }
     assert config.telegram_bot_token == "123:abc"
     assert config.telegram_chat_id == "42"
+
+
+def test_camada_bruta_fica_desligada_se_a_chave_faltar(tmp_path):
+    sem_chave = CONFIG_COMPLETA.replace("save_raw_responses = true\n", "")
+    config = load_config(escrever(tmp_path, sem_chave), env_path=None)
+    assert config.save_raw_responses is False
 
 
 def test_banco_padrao_e_sqlite_local(tmp_path):
@@ -95,5 +103,6 @@ def test_o_config_toml_do_projeto_e_valido():
     projeto = Path(__file__).parent.parent
     config = load_config(projeto / "config.toml", env_path=None)
     assert config.stores["kabum"].enabled
+    assert config.save_raw_responses
     assert config.stores["americanas"].allowed_sellers == ("AMERICANAS SA", "Magazine Luiza")
     assert "pichau" in config.stores  # desligada, mas com a seção pronta para religar

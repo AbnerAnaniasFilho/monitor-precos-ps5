@@ -46,17 +46,20 @@ flowchart TD
         transform["Transformação<br/>classifica o modelo e descarta usados,<br/>acessórios e outros vendedores"]
         load["Carga<br/>tabelas runs e price_history"]
         rule{"Total no cartão ≤ limite<br/>e alerta novo?"}
+        raw["Camada bruta<br/>resposta original em .gz<br/>e catálogo em raw_responses"]
         extract --> transform --> load --> rule
+        extract -. "mesmo se falhar" .-> raw
     end
 
     rule -- sim --> telegram["Alerta no Telegram<br/>e registro em alerts_sent"]
     rule -- não --> save
-    telegram --> save["Guarda o banco na branch dados<br/>e um backup como artefato"]
+    telegram --> save["Guarda o banco na branch dados;<br/>backup do banco e respostas brutas<br/>como artefatos"]
 ```
 
 - **Extração** ([`collectors/`](src/monitor_ps5/collectors)): um coletor por loja, todos com a mesma interface. O KaBuM! entrega os produtos num JSON dentro da própria página (`__NEXT_DATA__`), mais estável que ler o HTML com seletores CSS. A Pichau (coletor desligado, veja as limitações) usa a versão nova do Next.js, em que esse JSON vem dividido em pedaços de texto (`self.__next_f.push`) que o coletor junta antes de ler. A Americanas tem uma API pública de catálogo (plataforma VTEX). O cliente HTTP ([`http_client.py`](src/monitor_ps5/http_client.py)) respeita o `robots.txt`, espera entre as requisições e só tenta de novo em erros temporários (timeout, 429, 5xx), com espera crescente.
 - **Transformação** ([`transform/`](src/monitor_ps5/transform)): converte os preços para centavos e classifica cada título em um modelo de console ou em descarte ([`classifier.py`](src/monitor_ps5/transform/classifier.py)).
 - **Carga** ([`storage/`](src/monitor_ps5/storage)): SQLAlchemy Core. Todo acesso ao banco passa por [`repository.py`](src/monitor_ps5/storage/repository.py); o resto do código não escreve SQL.
+- **Camada bruta** ([`raw.py`](src/monitor_ps5/storage/raw.py)): o cliente HTTP entrega cada página baixada (inclusive um 403) a um gravador, e no fim de cada loja o pipeline grava as respostas em arquivos `.gz` em `data/raw/<data>/<loja>/`, mesmo que a coleta tenha falhado. Serve para reprocessar o histórico se um parser tiver bug e para investigar a página que quebrou um coletor. Os coletores nem sabem que ela existe.
 - **Alerta** ([`alerts/`](src/monitor_ps5/alerts)): a regra é uma função pura ([`rules.py`](src/monitor_ps5/alerts/rules.py)), fácil de testar. O envio usa a API HTTP do Telegram diretamente, sem biblioteca.
 - **Orquestração** ([`pipeline.py`](src/monitor_ps5/pipeline.py)): roda uma loja de cada vez, isoladas (a falha de uma não derruba as outras), registra cada execução em `runs` com status `ok`, `blocked` ou `error` e escreve os logs em JSON.
 
@@ -66,6 +69,7 @@ flowchart TD
 erDiagram
     runs ||--o{ price_history : "coleta"
     runs ||--o{ alerts_sent : "dispara"
+    runs ||--o{ raw_responses : "guarda"
     runs {
         int id PK
         string store
@@ -99,12 +103,24 @@ erDiagram
         text value
         datetime updated_at
     }
+    raw_responses {
+        int id PK
+        int run_id FK
+        string store
+        text url
+        int status_code
+        int size_bytes "sem compressão"
+        string sha256
+        text path "arquivo dentro de data/raw/"
+        datetime fetched_at
+    }
 ```
 
 - `runs`: uma linha por loja em cada execução. Mostra a saúde do pipeline (quais lojas deram certo, quais bloquearam) e diz qual foi a última coleta bem-sucedida.
 - `price_history`: o histórico, uma linha por oferta em cada coleta (a tabela tem também título, link e valor da parcela).
 - `alerts_sent`: os alertas enviados, para não repetir.
 - `settings`: chave e valor, como o limite definido pelo `/limite`.
+- `raw_responses`: o catálogo da camada bruta. O conteúdo fica no arquivo; a tabela diz de qual execução e URL ele veio, com que status e o sha256 para conferir que o arquivo volta idêntico.
 
 ## Decisões técnicas
 
@@ -112,6 +128,7 @@ erDiagram
 - **Datas em UTC no banco**, convertidas para o horário de Brasília só na hora de mostrar. O gráfico agrupa pelo dia daqui: em UTC, a coleta das 22h já seria o dia seguinte.
 - **SQLAlchemy Core**, sem ORM: as consultas continuam visíveis no código, e o mesmo código gera o SQL do SQLite e do Postgres.
 - **Banco numa branch do próprio repositório.** O GitHub Actions não guarda arquivos entre uma execução e outra. A branch `dados` tem sempre um único commit, montado com `git commit-tree` e enviado com `push --force` ([`save_db.sh`](scripts/save_db.sh)), para o repositório não crescer a cada hora; o histórico já fica dentro do banco. Um artefato com retenção de 7 dias serve de backup.
+- **Camada bruta fora do banco.** Cada execução gera uns 150 KB de respostas comprimidas: dentro do SQLite, o banco passaria de 100 MB por mês e iria inteiro para a branch `dados` a cada hora. Por isso os arquivos ficam em disco (no Actions, num artefato de 30 dias) e o banco guarda só o catálogo, o mesmo desenho de um data lake: armazenamento barato para os arquivos e uma tabela de metadados apontando para eles.
 - **Alerta sem repetição.** A mesma oferta só gera alerta de novo se o total cair abaixo do último valor avisado, ou se ela tinha saído e voltou (comparando com a última coleta que deu certo; coleta bloqueada não conta como "sumiu"). O alerta só é registrado depois que o Telegram confirma o envio: se falhar, é tentado de novo na hora seguinte.
 - **Comandos do Telegram por polling**, porque o monitor não fica ligado para receber webhooks. O ponto de leitura das mensagens só avança depois da resposta: se algo falhar no meio, o comando é tratado de novo, e repetir um `/limite` não causa problema.
 - **Coleta respeitosa.** O monitor respeita o `robots.txt`, espera entre as requisições e não tenta burlar proteção contra robôs. Loja que bloqueia fica de fora (veja as [limitações](#limitações-conhecidas)).
@@ -145,7 +162,7 @@ python -m monitor_ps5 --dry-run
 python -m monitor_ps5 --dry-run --store kabum
 ```
 
-O banco fica em `data/monitor.db` e é criado na primeira execução. Outras opções: `--loop` repete a coleta a cada `interval_minutes` do `config.toml`, e `-v` mostra os logs de depuração. Código de saída: 0 se pelo menos uma loja deu certo, 1 se nenhuma deu, 2 para erro de configuração.
+O banco fica em `data/monitor.db` e é criado na primeira execução. As respostas das lojas vão para `data/raw/` (cerca de 150 KB por execução, sem limpeza automática; `save_raw_responses = false` no `config.toml` desliga). Outras opções: `--loop` repete a coleta a cada `interval_minutes` do `config.toml`, e `-v` mostra os logs de depuração. Código de saída: 0 se pelo menos uma loja deu certo, 1 se nenhuma deu, 2 para erro de configuração.
 
 ### Telegram
 
@@ -181,7 +198,7 @@ python -m monitor_ps5.plot --db data\actions.db
 ## GitHub Actions
 
 - [`ci.yml`](.github/workflows/ci.yml): a cada push e pull request, roda `ruff format --check`, `ruff check` e `pytest`.
-- [`collect.yml`](.github/workflows/collect.yml): coleta de hora em hora (ou na hora, pelo botão **Run workflow**), baixando o banco da branch `dados` antes e guardando depois.
+- [`collect.yml`](.github/workflows/collect.yml): coleta de hora em hora (ou na hora, pelo botão **Run workflow**), baixando o banco da branch `dados` antes e guardando depois. As respostas brutas de cada execução ficam 30 dias no artefato `bruto-<número da execução>`, na página da execução ou com `gh run download`. Os caminhos dentro do artefato são os da coluna `path` de `raw_responses`.
 
 Para rodar num fork, cadastre `TELEGRAM_BOT_TOKEN` e `TELEGRAM_CHAT_ID` em *Settings → Secrets and variables → Actions*.
 
@@ -209,7 +226,7 @@ monitor-precos-ps5/
 │   ├── logging_setup.py      # logs em JSON
 │   ├── collectors/           # um arquivo por loja: kabum.py, americanas.py, pichau.py
 │   ├── transform/            # prices.py, classifier.py
-│   ├── storage/              # schema.py, repository.py
+│   ├── storage/              # schema.py, repository.py, raw.py (camada bruta)
 │   ├── alerts/               # rules.py, telegram.py, commands.py
 │   ├── pipeline.py
 │   └── plot.py               # python -m monitor_ps5.plot
@@ -228,7 +245,8 @@ monitor-precos-ps5/
 - **Comandos num lugar só.** O PC e o Actions têm bancos separados. Se os dois rodarem sem `--dry-run`, quem rodar primeiro consome o `/limite` e o outro nunca o vê. Com o agendamento no ar, rodar localmente só com `--dry-run`.
 - **Classificação pelo título.** A regra se baseia em palavras e pode errar com títulos fora do padrão. O "825 GB" existe tanto no PS5 original quanto no Slim Digital de 2025, então o original só é reconhecido pelo código CFI-1xxx. O preço mínimo de R$ 1.500 é a segunda linha de defesa contra acessórios.
 - **O total não inclui frete**, nem preço de assinatura (KaBuM! Prime) ou cupons. Na Americanas, o parcelamento considerado é o de Visa ou Mastercard; o cartão da loja fica de fora.
-- **Sem migrações de banco.** As tabelas são criadas com `create_all`, que não altera tabelas existentes: mudar o schema exige ajustar o banco à mão (ou adotar o Alembic).
+- **Camada bruta com prazo.** No Actions, as respostas brutas ficam 30 dias nos artefatos. Depois disso, só o histórico já processado continua, e não dá mais para reprocessar aquela coleta.
+- **Sem migrações de banco.** As tabelas são criadas com `create_all`, que cria tabelas novas (é assim que `raw_responses` entra num banco antigo) mas não altera as existentes: mudar uma coluna exige ajustar o banco à mão (ou adotar o Alembic).
 - **Testado só com SQLite.** Com SQLAlchemy Core, trocar para Postgres deve exigir só a `DATABASE_URL` e o driver (`psycopg`), mas isso não foi testado.
 
 ## O que aprendi
@@ -238,11 +256,12 @@ monitor-precos-ps5/
 - **Idempotência.** Tratar o mesmo `/limite 3.200` duas vezes deixa o sistema igual a tratar uma vez. Foi isso que me deixou avançar a leitura das mensagens do Telegram só depois de responder: na dúvida, o comando é tratado de novo, sem efeito colateral.
 - **pandas.** Escrevi a função que transforma o histórico (uma linha por oferta) numa tabela com o menor preço de cada modelo por hora, usando `dropna`, `dt.floor` e `pivot_table`, que é um `GROUP BY` com `MIN` em que os modelos viram colunas.
 - **Git além do `add` e do `commit`.** Para guardar o banco sem o repositório crescer a cada hora, o Actions monta o commit com `hash-object`, `mktree` e `commit-tree`.
+- **Separar o dado bruto do processado.** Guardar a resposta original de cada loja, antes de qualquer leitura, permite refazer o processamento depois. Medir antes de decidir onde guardar (uns 150 KB por execução) mostrou que o banco não era o lugar: arquivos num armazenamento barato e um catálogo no banco, como num data lake.
 - **Coletar dados com responsabilidade.** Ler o `robots.txt`, preferir APIs e dados estruturados a seletores CSS e aceitar que uma loja fica de fora quando bloqueia robôs.
 
 ## Próximos passos
 
-- Guardar as respostas brutas das lojas, para reprocessar o histórico quando um coletor mudar.
+- Comando para reprocessar as respostas brutas guardadas, rodando os coletores de novo sobre elas.
 - Avisar quando um PS5 voltar ao estoque.
 - Coletor genérico que lê os dados estruturados (JSON-LD) das páginas de produto, como plano B para lojas sem API.
 - Sondar de novo Fast Shop, Casas Bahia e Carrefour, e a Terabyte quando voltar a ter PS5 em estoque.

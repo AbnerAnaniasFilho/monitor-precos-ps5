@@ -20,6 +20,12 @@ delay_between_requests_seconds = 2
 # com título enganoso (ex.: "Capa para PS5 Slim").
 min_sane_price = 1500.00
 
+# Camada bruta: guarda as respostas das lojas (HTML ou JSON, comprimidos) em
+# data/raw/, para reprocessar ou investigar uma coleta que falhou. Cerca de
+# 150 KB por execução. No GitHub Actions a pasta vira um artefato de 30 dias;
+# no PC, os arquivos ficam até você apagar.
+save_raw_responses = true
+
 # Lojas. Cada coletor novo ganha uma seção aqui.
 
 [stores.kabum]

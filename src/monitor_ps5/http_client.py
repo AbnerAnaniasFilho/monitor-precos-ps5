@@ -1,10 +1,11 @@
 """Cliente HTTP compartilhado pelos coletores.
 
-Três cuidados em um lugar só, para nenhum coletor esquecer:
+Quatro cuidados em um lugar só, para nenhum coletor esquecer:
 - respeitar o robots.txt de cada site;
 - esperar um intervalo mínimo entre requisições ao mesmo site;
 - tentar de novo quando o erro é temporário (timeout, 429, 5xx), esperando
-  cada vez mais entre as tentativas (backoff exponencial).
+  cada vez mais entre as tentativas (backoff exponencial);
+- entregar cada página baixada à camada bruta (storage/raw.py), se ela existir.
 """
 
 import logging
@@ -16,6 +17,8 @@ from urllib.parse import urlsplit
 
 import httpx
 from protego import Protego
+
+from monitor_ps5.storage.raw import RawArchive
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +46,9 @@ class DisallowedByRobotsError(FetchError):
 class HttpClient:
     """Baixa páginas com User-Agent de navegador, timeout, retry e respeito ao robots.txt.
 
+    Com `raw_archive`, a resposta final de cada página (inclusive erros como 403)
+    vai para a camada bruta. O robots.txt fica de fora: não é dado da loja.
+
     `transport` e `sleep` existem para os testes: permitem simular respostas
     sem acessar a rede e "esperar" sem perder tempo de verdade.
     """
@@ -54,6 +60,7 @@ class HttpClient:
         delay_between_requests_seconds: float = 2,
         transport: httpx.BaseTransport | None = None,
         sleep: Callable[[float], None] = time.sleep,
+        raw_archive: RawArchive | None = None,
     ) -> None:
         self._client = httpx.Client(
             headers={"User-Agent": USER_AGENT, "Accept-Language": "pt-BR,pt;q=0.9"},
@@ -64,6 +71,7 @@ class HttpClient:
         self._max_retries = max_retries  # tentativas extras, além da primeira
         self._delay = delay_between_requests_seconds
         self._sleep = sleep
+        self._raw_archive = raw_archive
         self._robots: dict[str, Protego] = {}  # robots.txt já lidos, por site
         self._last_request_at: dict[str, float] = {}  # horário da última requisição, por site
 
@@ -74,7 +82,7 @@ class HttpClient:
         """
         if not self._allowed_by_robots(url):
             raise DisallowedByRobotsError(f"robots.txt proíbe acessar {url}")
-        response = self._get(url)
+        response = self._get(url, record=True)
         if not response.is_success:
             raise FetchError(f"HTTP {response.status_code} em {url}")
         return response.text
@@ -94,11 +102,13 @@ class HttpClient:
     ) -> None:
         self.close()
 
-    def _get(self, url: str) -> httpx.Response:
+    def _get(self, url: str, record: bool = False) -> httpx.Response:
         """GET com novas tentativas para erros temporários.
 
         Devolve a resposta (mesmo que seja um erro definitivo, como 404) ou levanta
         BlockedError (403) ou FetchError (erro temporário que não passou).
+        Com `record`, a resposta final vai para a camada bruta (as tentativas
+        que falharam no meio do caminho, não).
         """
         attempt = 0
         while True:
@@ -110,9 +120,12 @@ class HttpClient:
             except httpx.TransportError as exc:  # timeout, conexão recusada, DNS...
                 error = type(exc).__name__
             else:
+                retryable = response.status_code in _RETRYABLE_STATUS
+                if record and (not retryable or attempt > self._max_retries):
+                    self._record(url, response)
                 if response.status_code == 403:
                     raise BlockedError(f"HTTP 403 em {url}")
-                if response.status_code not in _RETRYABLE_STATUS:
+                if not retryable:
                     return response
                 error = f"HTTP {response.status_code}"
                 retry_after = response.headers.get("Retry-After")
@@ -125,6 +138,11 @@ class HttpClient:
                 extra={"url": url, "error": error, "attempt": attempt, "wait_seconds": wait},
             )
             self._sleep(wait)
+
+    def _record(self, url: str, response: httpx.Response) -> None:
+        if self._raw_archive is not None:
+            content_type = response.headers.get("content-type", "")
+            self._raw_archive.record(url, response.status_code, content_type, response.content)
 
     def _wait_turn(self, url: str) -> None:
         """Garante o intervalo mínimo entre duas requisições ao mesmo site."""

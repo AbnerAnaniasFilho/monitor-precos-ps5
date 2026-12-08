@@ -47,18 +47,25 @@ Dependências: `httpx`, `beautifulsoup4`, `lxml`, `SQLAlchemy`, `python-dotenv`,
 - **Lojas descartadas por bloqueio** (sondagem de 03/12/2026, uma requisição educada cada): Magalu e Casas Bahia respondem 403 do Akamai Bot Manager até no robots.txt; a API VTEX do Carrefour responde 403; Fast Shop deu 503. Coletar delas exigiria burlar proteção contra robôs, o que o projeto não faz.
 - **Sondagem de 04/12/2026:** Submarino saiu do ar (o domínio não resolve); Shoptime redireciona para a Americanas (já coberta). Terabyte permite robôs, mas os 17 consoles estavam "Todos vendidos" e esgotado não mostra preço; não há JSON com preços na página, então exigiria seletores CSS. Buscapé e Zoom (mesma empresa) bloqueiam assistentes de IA no robots.txt (`ClaudeBot`, `Claude-User`, `Anthropic-AI`, com o comentário "Protecao do catalogo e dados de preco"); por isso o Claude não analisa as páginas deles, nem salvas.
 - **Amazon descartada** (decisão de 03/12/2026): a PA-API 5 foi desligada em maio de 2026; a substituta, Creators API, só dá acesso a conta de Associados com ~10 vendas qualificadas nos últimos 30 dias, contadas por país (amazon.com.br), e corta o acesso se as vendas pararem (requisito conferido em fontes de terceiros; a página oficial exige login). Ler o HTML vai contra os termos de uso da Amazon, que proíbem robôs, e o site mostra captcha para IPs de datacenter. Rever só se houver conta de afiliado com vendas.
-- **Carga:** SQLAlchemy Core (sem ORM), para trocar SQLite por Postgres só mudando a `DATABASE_URL`. Tabelas: `runs`, `price_history`, `alerts_sent`, `settings`. Todo acesso ao banco passa por `storage/repository.py`.
+- **Carga:** SQLAlchemy Core (sem ORM), para trocar SQLite por Postgres só mudando a `DATABASE_URL`. Tabelas: `runs`, `price_history`, `alerts_sent`, `settings`, `raw_responses`. Todo acesso ao banco passa por `storage/repository.py`.
   - Datas: tipo `UtcDateTime` grava em UTC sem fuso (o SQLite não guarda fuso) e devolve com `tzinfo=UTC`.
   - SQLite: `PRAGMA foreign_keys = ON` em cada conexão (`make_engine`); sem isso as chaves estrangeiras não são conferidas.
   - `runs.status`: `running` → `ok` / `blocked` (403 ou robots.txt) / `error`. "Última coleta bem-sucedida" = maior `id` com `status = 'ok'` da loja.
   - `price_history` só recebe ofertas já classificadas (`model` obrigatório).
   - `settings` é chave-valor; upsert portátil (UPDATE, e INSERT se nenhuma linha mudou).
+- **Camada bruta** (`storage/raw.py`, etapa 14, decisão de 07/12/2026): guarda a resposta original de cada página das lojas, para reprocessar e para investigar coletas que falharam.
+  - Fluxo: o `HttpClient` recebe um `RawArchive` e chama `record()` com a resposta **final** de cada página (depois das novas tentativas; inclusive 403 e o último 5xx quando as tentativas acabam). O `robots.txt` e o Telegram ficam de fora. No fim de cada loja, com ou sem falha, o pipeline chama `flush(store, run_id)` e `repo.save_raw_responses()`. A fila é esvaziada antes de gravar, para a resposta de uma loja nunca cair na seguinte. Falha ao guardar o bruto só vai para o log: nunca derruba a coleta. Os coletores não sabem que a camada existe.
+  - Arquivos: `data/raw/<data UTC>/<loja>/<HHMMSS>_run<id>_<n>.<html|json>.gz`, com `gzip.compress(mtime=0)`, para o mesmo conteúdo gerar sempre o mesmo arquivo. A pasta é ignorada pelo git. No banco, a tabela `raw_responses` é o catálogo: `run_id`, loja, URL pedida, status, `content_type`, tamanho original, sha256 do conteúdo original e `path` relativo a `data/raw/`, sempre com `/`.
+  - Fora do banco porque cada execução gera uns 150 KB comprimidos (medido em 08/12/2026: KaBuM! 52 KB, Americanas 2 páginas com 95 KB). Dentro do SQLite seriam ~100 MB por mês, enviados inteiros para a branch pública `dados` a cada hora, e o GitHub recusa arquivo acima de 100 MB.
+  - No Actions: artefato `bruto-<número da execução>`, com retenção de 30 dias, `if: !cancelled()` (sobe até se a coleta falhar) e `if-no-files-found: ignore`. Os caminhos dentro do artefato são os da coluna `path`.
+  - `config.toml`: `save_raw_responses = true` em `[collection]`. Se a chave faltar, fica desligado. Vale também em `--dry-run`.
+  - Reprocessar: `read_raw_file(base_dir, path)` devolve os bytes originais (há um teste em que a página guardada do KaBuM! gera as mesmas ofertas). O comando `python -m monitor_ps5.reprocess` ainda não existe.
 - **Alerta:** `alerts/rules.py` tem a regra como função pura (`should_alert`, argumentos só por nome). `alerts/telegram.py` envia por POST direto na API (sem biblioteca) com `parse_mode=HTML` e `html.escape` no título e na URL. O alerta só deve ser registrado em `alerts_sent` **depois** do envio dar certo, para ser tentado de novo na próxima execução se falhar.
 - **Token do Telegram:** vai na URL da API. Erros do módulo nunca mostram a URL (`raise ... from None`), e `setup_logging` deixa os loggers `httpx` e `httpcore` em WARNING: no nível INFO eles registram a URL de cada requisição, com o token.
 - `scripts/telegram_check.py`: mostra o `chat_id` (se `TELEGRAM_CHAT_ID` estiver vazio) ou manda um alerta de exemplo.
 - **Configuração** (`config.py`): `load_config(path, env_path)` lê o `config.toml` (tomllib) e o `.env` (python-dotenv, que não sobrescreve variáveis já definidas, como as do GitHub Secrets). O caminho do `.env` é explícito: os testes passam `env_path=None` para nunca ler o `.env` real. Erro de configuração vira `ConfigError` com mensagem em português.
 - **Logging** (`logging_setup.py`): uma linha JSON por evento, com os campos do `extra=`. O stdout é reconfigurado para UTF-8: no Windows, com a saída redirecionada, o Python usaria cp1252, que não tem emoji, e o texto do alerta derrubaria a linha de log.
-- **Pipeline** (`pipeline.py`): para cada loja, `start_run` → coleta → `transform_offers` (classifica, descarta rejeitados, preço abaixo do mínimo de sanidade e repetidos) → `save_offers` → alertas → `finish_run`. 403/robots.txt = `blocked`; qualquer outra exceção = `error`, sem derrubar as outras lojas.
+- **Pipeline** (`pipeline.py`): para cada loja, `start_run` → coleta → `transform_offers` (classifica, descarta rejeitados, preço abaixo do mínimo de sanidade e repetidos) → `save_offers` → alertas → camada bruta (sempre, até com falha) → `finish_run`. 403/robots.txt = `blocked`; qualquer outra exceção = `error`, sem derrubar as outras lojas.
 - **Dry-run:** coleta e grava o histórico normalmente, mas os alertas só aparecem no log (contam no campo `alerts`); não são enviados nem registrados em `alerts_sent`. Quem decide o dry-run é o pipeline, não o `TelegramBot`.
 - **Comandos do Telegram** (`alerts/commands.py`): polling, não webhook (o monitor não fica ligado). No começo de cada execução, `getUpdates` com o `offset` guardado em `settings` (`telegram_update_offset`); os comandos vêm **antes** da coleta, então um limite novo já vale na mesma execução. A resposta só chega na execução seguinte ao envio do comando (até ~1 h).
   - O offset só avança **depois** da resposta: se o envio falhar, a mensagem é tratada de novo na próxima execução (pelo menos uma vez; o `/limite` é idempotente).
@@ -73,7 +80,7 @@ Dependências: `httpx`, `beautifulsoup4`, `lxml`, `SQLAlchemy`, `python-dotenv`,
   - O banco fica na branch `dados`, sempre com **um único commit sem pai**: `scripts/save_db.sh` monta o commit com o encanamento do git (`hash-object` → `mktree` → `commit-tree`) e faz `push --force`, sem trocar de branch. Commit novo a cada hora faria o repositório crescer sem parar, porque o git guarda cada versão inteira do arquivo; o histórico de preços já está dentro do banco.
   - `scripts/restore_db.sh` baixa o banco antes da coleta. Se a branch não existe (código 2 do `git ls-remote --exit-code`), começa com banco novo; qualquer outro erro **para** o job, porque seguir com banco vazio e salvá-lo apagaria o histórico.
   - Guardar o banco e o artefato rodam com `!cancelled() && steps.restore.outcome == 'success'`: salvam mesmo se a coleta falhar (a falha fica registrada em `runs`), mas nunca se o banco não foi baixado.
-  - Backup: artefato `banco-<número da execução>` com retenção de 7 dias.
+  - Backup: artefato `banco-<número da execução>` com retenção de 7 dias. Respostas brutas: artefato `bruto-<número da execução>` com 30 dias (ver camada bruta).
   - Os scripts foram testados contra um repositório de mentira (primeira execução, clone raso, banco binário, um único commit, erro de rede sem tocar no banco). `.gitattributes` força LF nos `.sh`.
 - **CI** (`.github/workflows/ci.yml`): push na `main` e pull requests; instala `.[dev,plot]` e roda `ruff format --check`, `ruff check` e `pytest` no Ubuntu com Python 3.12, `permissions: contents: read`. O ruff fica preso em `>=0.17,<0.18` no `pyproject.toml`, porque versões novas podem mudar o estilo de formatação e quebrar o CI sem mudança no código.
 - **Gráfico** (`plot.py`, `python -m monitor_ps5.plot [--db arquivo] [--daily] [--output arquivo.png]`): pandas e matplotlib são dependências opcionais (`.[plot]`), porque a coleta no Actions não precisa delas. Sem elas, o import falha com uma mensagem que mostra o comando de instalação, e o pytest pula os testes do gráfico (`importorskip`).
@@ -108,7 +115,7 @@ monitor-precos-ps5/
 │   ├── logging_setup.py      # logs em JSON
 │   ├── collectors/           # base.py, kabum.py, americanas.py, pichau.py (um arquivo por loja)
 │   ├── transform/            # prices.py, classifier.py
-│   ├── storage/              # schema.py, repository.py
+│   ├── storage/              # schema.py, repository.py, raw.py (camada bruta)
 │   ├── alerts/               # rules.py, telegram.py, commands.py
 │   ├── pipeline.py
 │   └── plot.py               # python -m monitor_ps5.plot [--db arquivo] [--daily]
@@ -136,7 +143,7 @@ monitor-precos-ps5/
 | 11 | Gráfico do histórico (`python -m monitor_ps5.plot`) | feito |
 | 12 | README final com Mermaid e limitações | feito |
 | 13 | Coletor Pichau | feito (desligada: o Cloudflare bloqueia o Actions) |
-| 14 | Camada bruta: guardar as respostas das lojas para reprocessar o histórico | |
+| 14 | Camada bruta: guardar as respostas das lojas para reprocessar o histórico | feito |
 | 15 | Alerta "voltou ao estoque" | |
 | 16 | Coletor genérico de JSON-LD (plano B para lojas sem API nem JSON próprio) | |
 | depois | Fast Shop (sondar de novo); Terabyte quando tiver PS5 em estoque; Pichau, Casas Bahia e Carrefour só se pararem de bloquear | |

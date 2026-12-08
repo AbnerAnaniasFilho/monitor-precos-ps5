@@ -32,6 +32,7 @@ class Config:
     max_retries: int
     delay_between_requests_seconds: float
     min_sane_price_cents: int
+    save_raw_responses: bool
     stores: dict[str, StoreConfig]
     database_url: str
     telegram_bot_token: str
@@ -67,6 +68,7 @@ def load_config(
             max_retries=int(collection["max_retries"]),
             delay_between_requests_seconds=float(collection["delay_between_requests_seconds"]),
             min_sane_price_cents=to_cents(collection["min_sane_price"]),
+            save_raw_responses=bool(collection.get("save_raw_responses", False)),
             stores={
                 name: StoreConfig(
                     enabled=bool(store.get("enabled", False)),

@@ -4,6 +4,9 @@
 # Banco local (no GitHub ele vive na branch "dados", não no main)
 data/*.db
 
+# Camada bruta (no GitHub ela vive nos artefatos do Actions)
+data/raw/
+
 # Python
 __pycache__/
 *.py[cod]

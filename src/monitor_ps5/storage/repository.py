@@ -4,13 +4,22 @@ O resto do código não escreve SQL; se o banco mudar, só este arquivo muda.
 """
 
 from collections.abc import Sequence
+from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 
 from sqlalchemy import Engine, create_engine, delete, event, func, insert, select, update
 
 from monitor_ps5.models import Offer, RunStatus
-from monitor_ps5.storage.schema import alerts_sent, metadata, price_history, runs, settings
+from monitor_ps5.storage.raw import RawFile
+from monitor_ps5.storage.schema import (
+    alerts_sent,
+    metadata,
+    price_history,
+    raw_responses,
+    runs,
+    settings,
+)
 
 
 def make_engine(database_url: str) -> Engine:
@@ -106,6 +115,26 @@ class Repository:
         ).order_by(price_history.c.collected_at, price_history.c.id)
         with self._engine.connect() as conn:
             # row._mapping é a linha como dicionário: {"collected_at": ..., "store": ...}
+            return [dict(row._mapping) for row in conn.execute(query)]
+
+    # --- Camada bruta -----------------------------------------------------
+
+    def save_raw_responses(self, run_id: int, store: str, files: Sequence[RawFile]) -> None:
+        """Registra no catálogo as respostas brutas guardadas numa coleta."""
+        if not files:
+            return
+        rows = [{"run_id": run_id, "store": store, **asdict(file)} for file in files]
+        with self._engine.begin() as conn:
+            conn.execute(insert(raw_responses), rows)
+
+    def raw_responses_in_run(self, run_id: int) -> list[dict[str, Any]]:
+        """Catálogo das respostas brutas de uma execução, na ordem em que foram baixadas."""
+        query = (
+            select(raw_responses)
+            .where(raw_responses.c.run_id == run_id)
+            .order_by(raw_responses.c.id)
+        )
+        with self._engine.connect() as conn:
             return [dict(row._mapping) for row in conn.execute(query)]
 
     # --- Alertas -----------------------------------------------------------

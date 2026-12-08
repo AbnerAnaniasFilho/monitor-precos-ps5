@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from monitor_ps5.models import ConsoleModel, Offer, RunStatus
+from monitor_ps5.storage.raw import RawFile
 from monitor_ps5.storage.repository import Repository, make_engine
 from monitor_ps5.storage.schema import price_history, runs
 
@@ -165,6 +166,35 @@ def test_ultimo_alerta_de_cada_oferta(repo):
 
 def test_sem_alertas_devolve_dicionario_vazio(repo):
     assert repo.last_alerted_totals() == {}
+
+
+# --- Camada bruta ----------------------------------------------------------
+
+
+def arquivo_bruto(numero: int) -> RawFile:
+    return RawFile(
+        url=f"https://loja.test/api?p={numero}",
+        status_code=200,
+        content_type="application/json",
+        size_bytes=1000 * numero,
+        sha256=f"{numero:064x}",
+        path=f"2026-12-01/americanas/150000_run1_{numero}.json.gz",
+        fetched_at=AGORA,
+    )
+
+
+def test_catalogo_da_camada_bruta_por_execucao(repo):
+    primeira = repo.start_run("americanas", AGORA)
+    segunda = repo.start_run("americanas", AGORA)
+    repo.save_raw_responses(primeira, "americanas", [arquivo_bruto(1), arquivo_bruto(2)])
+    repo.save_raw_responses(segunda, "americanas", [])  # nada baixado: nada gravado
+
+    linhas = repo.raw_responses_in_run(primeira)
+
+    assert [linha["path"] for linha in linhas] == [arquivo_bruto(1).path, arquivo_bruto(2).path]
+    assert linhas[0]["store"] == "americanas"
+    assert linhas[0]["fetched_at"] == AGORA  # volta em UTC, com fuso
+    assert repo.raw_responses_in_run(segunda) == []
 
 
 # --- Configurações ---------------------------------------------------------

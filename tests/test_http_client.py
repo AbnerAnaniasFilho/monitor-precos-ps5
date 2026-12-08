@@ -9,6 +9,7 @@ from monitor_ps5.http_client import (
     FetchError,
     HttpClient,
 )
+from monitor_ps5.storage.raw import RawArchive, read_raw_file
 
 SITE = "https://loja.test"
 ROBOTS_LIBERADO = "User-agent: *\nDisallow: /carrinho\n"
@@ -123,3 +124,57 @@ def test_espera_entre_requisicoes_ao_mesmo_site():
     cliente.get_text(f"{SITE}/ps5")  # robots.txt + página: a página já espera
     assert len(esperas) == 1
     assert 1.9 <= esperas[0] <= 2
+
+
+# --- Camada bruta -----------------------------------------------------------
+
+
+def test_guarda_a_pagina_na_camada_bruta_mas_nao_o_robots_txt(tmp_path):
+    corpo = b'{"produtos": []}'
+    resposta = httpx.Response(200, content=corpo, headers={"content-type": "application/json"})
+    site = SiteFalso({"/api": [resposta]})
+    arquivo = RawArchive(tmp_path)
+    cliente, _ = criar_cliente(site, raw_archive=arquivo)
+
+    cliente.get_text(f"{SITE}/api")
+
+    [guardado] = arquivo.flush("loja", run_id=1)  # só a página: o robots.txt ficou de fora
+    assert guardado.url == f"{SITE}/api"
+    assert guardado.status_code == 200
+    assert guardado.content_type == "application/json"
+    assert read_raw_file(tmp_path, guardado.path) == corpo
+
+
+def test_guarda_o_403_antes_de_desistir(tmp_path):
+    site = SiteFalso({"/ps5": [httpx.Response(403, text="Attention Required! | Cloudflare")]})
+    arquivo = RawArchive(tmp_path)
+    cliente, _ = criar_cliente(site, raw_archive=arquivo)
+
+    with pytest.raises(BlockedError):
+        cliente.get_text(f"{SITE}/ps5")
+
+    [guardado] = arquivo.flush("loja", run_id=1)
+    assert guardado.status_code == 403
+    assert b"Cloudflare" in read_raw_file(tmp_path, guardado.path)
+
+
+def test_guarda_so_a_resposta_final_depois_das_novas_tentativas(tmp_path):
+    site = SiteFalso({"/ps5": [httpx.Response(503), httpx.Response(200, text="ok")]})
+    arquivo = RawArchive(tmp_path)
+    cliente, _ = criar_cliente(site, raw_archive=arquivo)
+
+    cliente.get_text(f"{SITE}/ps5")
+
+    assert [g.status_code for g in arquivo.flush("loja", run_id=1)] == [200]
+
+
+def test_guarda_o_ultimo_erro_quando_as_tentativas_acabam(tmp_path):
+    site = SiteFalso({"/ps5": [httpx.Response(503)]})
+    arquivo = RawArchive(tmp_path)
+    cliente, _ = criar_cliente(site, raw_archive=arquivo, max_retries=2)
+
+    with pytest.raises(FetchError):
+        cliente.get_text(f"{SITE}/ps5")
+
+    assert site.chamadas.count("/ps5") == 3
+    assert [g.status_code for g in arquivo.flush("loja", run_id=1)] == [503]

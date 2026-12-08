@@ -58,3 +58,16 @@ jobs:
           name: banco-${{ github.run_number }}
           path: data/monitor.db
           retention-days: 7
+
+      # Camada bruta: as respostas das lojas desta execução. Roda até se a coleta
+      # falhar, porque é aí que a resposta guardada mais ajuda a investigar. Fica
+      # fora da branch dados (pública e com o banco inteiro a cada hora): no banco,
+      # a tabela raw_responses diz o caminho de cada arquivo dentro do artefato.
+      - name: Respostas brutas das lojas (artefato, 30 dias)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: bruto-${{ github.run_number }}
+          path: data/raw/
+          retention-days: 30
+          if-no-files-found: ignore

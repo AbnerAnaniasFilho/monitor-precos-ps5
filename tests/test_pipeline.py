@@ -9,10 +9,11 @@ import pytest
 from sqlalchemy import select
 
 from monitor_ps5.alerts.telegram import TelegramError
-from monitor_ps5.collectors.base import Collector
+from monitor_ps5.collectors.base import Collector, ParseError
 from monitor_ps5.http_client import BlockedError
 from monitor_ps5.models import ConsoleModel, Offer, RunStatus
 from monitor_ps5.pipeline import Pipeline, transform_offers
+from monitor_ps5.storage.raw import RawArchive, RawFile, read_raw_file
 from monitor_ps5.storage.repository import Repository, make_engine
 from monitor_ps5.storage.schema import runs
 
@@ -203,3 +204,57 @@ def test_dry_run_nao_envia_nem_registra(repo, caplog):
 def test_sem_bot_so_roda_em_dry_run(repo):
     with pytest.raises(ValueError, match="dry-run"):
         Pipeline(repo, None, LIMITE, PRECO_MINIMO)
+
+
+# --- Camada bruta -----------------------------------------------------------
+
+
+class ColetorQueBaixa(Collector):
+    """Faz o que o HttpClient faria: entrega a página baixada à camada bruta."""
+
+    def __init__(self, name: str, arquivo: RawArchive, error: Exception | None = None) -> None:
+        self.name = name
+        self.arquivo = arquivo
+        self.error = error
+
+    def collect(self) -> list[Offer]:
+        pagina = f"<html>{self.name}</html>".encode()
+        self.arquivo.record(f"https://{self.name}.test/ps5", 200, "text/html", pagina)
+        if self.error:
+            raise self.error
+        return []
+
+
+class ArquivoQuebrado(RawArchive):
+    def flush(self, store: str, run_id: int) -> list[RawFile]:
+        raise OSError("disco cheio")
+
+
+def test_guarda_a_resposta_bruta_de_cada_loja_mesmo_quando_a_coleta_falha(repo, bot, tmp_path):
+    arquivo = RawArchive(tmp_path)
+    pipeline = Pipeline(repo, bot, LIMITE, PRECO_MINIMO, clock=Relogio(), raw_archive=arquivo)
+
+    resultado = pipeline.run(
+        [
+            ColetorQueBaixa("kabum", arquivo, error=ParseError("sem __NEXT_DATA__")),
+            ColetorQueBaixa("americanas", arquivo),
+        ]
+    )
+
+    assert resultado == {"kabum": RunStatus.ERROR, "americanas": RunStatus.OK}
+    [kabum] = repo.raw_responses_in_run(1)
+    [americanas] = repo.raw_responses_in_run(2)
+    assert (kabum["store"], americanas["store"]) == ("kabum", "americanas")
+    # A página que quebrou o parser ficou guardada para investigar.
+    assert read_raw_file(tmp_path, kabum["path"]) == b"<html>kabum</html>"
+
+
+def test_falha_ao_guardar_o_bruto_nao_derruba_a_coleta(repo, bot, tmp_path, caplog):
+    arquivo = ArquivoQuebrado(tmp_path)
+    pipeline = Pipeline(repo, bot, LIMITE, PRECO_MINIMO, clock=Relogio(), raw_archive=arquivo)
+
+    resultado = pipeline.run([ColetorFalso(offers=[oferta()])])
+
+    assert resultado == {"kabum": RunStatus.OK}
+    assert len(bot.mensagens) == 1
+    assert "falha ao guardar as respostas brutas" in caplog.messages

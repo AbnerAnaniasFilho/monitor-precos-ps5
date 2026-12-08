@@ -11,6 +11,7 @@ import logging
 import sys
 import time
 from collections.abc import Mapping
+from pathlib import Path
 
 import httpx
 
@@ -22,9 +23,13 @@ from monitor_ps5.http_client import HttpClient
 from monitor_ps5.logging_setup import setup_logging
 from monitor_ps5.models import RunStatus
 from monitor_ps5.pipeline import Pipeline
+from monitor_ps5.storage.raw import RawArchive
 from monitor_ps5.storage.repository import Repository, make_engine
 
 logger = logging.getLogger("monitor_ps5")
+
+# Camada bruta: no GitHub Actions, esta pasta vira um artefato (ver collect.yml).
+RAW_DIR = Path("data") / "raw"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -61,11 +66,13 @@ def main(argv: list[str] | None = None) -> int:
 def _run_once(
     config: Config, repo: Repository, stores: Mapping[str, StoreConfig], dry_run: bool
 ) -> dict[str, RunStatus]:
+    raw_archive = RawArchive(RAW_DIR) if config.save_raw_responses else None
     with (
         HttpClient(
             timeout_seconds=config.timeout_seconds,
             max_retries=config.max_retries,
             delay_between_requests_seconds=config.delay_between_requests_seconds,
+            raw_archive=raw_archive,
         ) as client,
         httpx.Client(timeout=15) as telegram_http,
     ):
@@ -87,6 +94,7 @@ def _run_once(
             price_limit_cents=price_limit_cents,
             min_sane_price_cents=config.min_sane_price_cents,
             dry_run=dry_run,
+            raw_archive=raw_archive,
         )
         results = pipeline.run(build_collectors(stores, client))
     logger.info(

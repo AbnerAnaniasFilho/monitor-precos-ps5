@@ -100,6 +100,25 @@ alerts_sent = Table(
     Index("ix_alerts_sent_offer_key", "offer_key"),
 )
 
+# Catálogo da camada bruta: uma linha por resposta de loja guardada em data/raw/.
+# O conteúdo fica no arquivo (ver storage/raw.py); aqui, só o que é preciso para
+# achá-lo e conferi-lo.
+raw_responses = Table(
+    "raw_responses",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    Column("run_id", ForeignKey("runs.id"), nullable=False),
+    Column("store", String(50), nullable=False),
+    Column("url", Text, nullable=False),
+    Column("status_code", Integer, nullable=False),
+    Column("content_type", String(200), nullable=False),
+    Column("size_bytes", Integer, nullable=False),  # sem compressão
+    Column("sha256", String(64), nullable=False),
+    Column("path", Text, nullable=False),  # relativo a data/raw/
+    Column("fetched_at", UtcDateTime, nullable=False),
+    Index("ix_raw_responses_run_id", "run_id"),
+)
+
 # Configurações que mudam em tempo de execução, como o limite definido pelo /limite.
 settings = Table(
     "settings",

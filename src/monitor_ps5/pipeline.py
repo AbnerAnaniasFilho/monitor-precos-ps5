@@ -2,7 +2,8 @@
 
 Para cada loja: extrai (coletor) -> transforma (classifica e filtra) -> carrega
 (banco) -> alerta (Telegram). Cada loja roda isolada: se uma falhar, o erro fica
-registrado na tabela runs e as outras seguem normalmente.
+registrado na tabela runs e as outras seguem normalmente. No fim de cada loja,
+com ou sem falha, as respostas que ela baixou vão para a camada bruta.
 """
 
 import logging
@@ -15,6 +16,7 @@ from monitor_ps5.alerts.telegram import TelegramBot, TelegramError, format_alert
 from monitor_ps5.collectors.base import Collector
 from monitor_ps5.http_client import BlockedError, DisallowedByRobotsError
 from monitor_ps5.models import Offer, RunStatus
+from monitor_ps5.storage.raw import RawArchive
 from monitor_ps5.storage.repository import Repository
 from monitor_ps5.transform.classifier import classify
 
@@ -56,10 +58,12 @@ class Pipeline:
         min_sane_price_cents: int,
         dry_run: bool = False,
         clock: Callable[[], datetime] = utc_now,
+        raw_archive: RawArchive | None = None,
     ) -> None:
         """Em dry-run, a coleta e o histórico funcionam normalmente, mas os alertas
         só aparecem no log: não são enviados nem registrados como enviados.
 
+        `raw_archive` deve ser o mesmo entregue ao HttpClient dos coletores.
         `clock` devolve "agora"; os testes trocam por um relógio controlado.
         """
         if bot is None and not dry_run:
@@ -70,6 +74,7 @@ class Pipeline:
         self._min_sane_price_cents = min_sane_price_cents
         self._dry_run = dry_run
         self._clock = clock
+        self._raw_archive = raw_archive
 
     def run(self, collectors: Sequence[Collector]) -> dict[str, RunStatus]:
         """Roda todas as lojas e devolve como terminou cada uma: {loja: status}."""
@@ -101,8 +106,21 @@ class Pipeline:
                     "alerts": alerts,
                 },
             )
+        self._save_raw(run_id, store)
         self._repo.finish_run(run_id, status, self._clock(), offers_count, error)
         return status
+
+    def _save_raw(self, run_id: int, store: str) -> None:
+        """Grava as respostas que a loja baixou, inclusive as de uma coleta que falhou."""
+        if self._raw_archive is None:
+            return
+        try:
+            files = self._raw_archive.flush(store, run_id)
+            self._repo.save_raw_responses(run_id, store, files)
+        except Exception:  # a camada bruta é um extra: nunca derruba a coleta
+            logger.exception("falha ao guardar as respostas brutas", extra={"store": store})
+            return
+        logger.debug("respostas brutas guardadas", extra={"store": store, "files": len(files)})
 
     def _send_alerts(self, run_id: int, store: str, offers: Sequence[Offer]) -> int:
         """Aplica a regra de alerta a cada oferta e devolve quantos alertas saíram
