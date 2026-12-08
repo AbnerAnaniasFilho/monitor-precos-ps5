@@ -227,7 +227,7 @@ Para rodar num fork, cadastre `TELEGRAM_BOT_TOKEN` e `TELEGRAM_CHAT_ID` em *Sett
    - método `POST`, com o corpo `{"ref":"main"}`;
    - cabeçalhos `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`, `X-GitHub-Api-Version: 2026-03-10` e `Content-Type: application/json`;
    - aviso por e-mail quando a execução falhar.
-3. Teste: a resposta esperada é `204`, e uma coleta nova aparece na aba Actions.
+3. Teste (botão **Test run**, no fim da tela do cronjob): a resposta esperada é `200`, com o número da execução criada (`workflow_run_id`), e uma coleta nova aparece na aba Actions. Versões antigas da API respondiam `204`, sem corpo.
 
 O token fica guardado no cron-job.org, por isso a permissão mínima: com ele dá para disparar e cancelar coletas, mas não para mudar o código nem o banco. Quando ele vencer, as chamadas falham, o cron-job.org avisa por e-mail e é só gerar outro. Sem esse passo, a coleta roda só pelo agendamento do GitHub, no ritmo irregular dele.
 
