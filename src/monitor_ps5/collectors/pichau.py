@@ -18,8 +18,7 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
-from monitor_ps5.collectors.base import Collector, ParseError
-from monitor_ps5.http_client import HttpClient
+from monitor_ps5.collectors.base import Collector, PageFetcher, ParseError
 from monitor_ps5.models import Offer
 from monitor_ps5.transform.prices import card_installment_total, to_cents
 
@@ -41,7 +40,7 @@ _PRODUCTS_KEY = '"products":'
 class PichauCollector(Collector):
     name = STORE
 
-    def __init__(self, client: HttpClient) -> None:
+    def __init__(self, client: PageFetcher) -> None:
         self._client = client
 
     def collect(self) -> list[Offer]:

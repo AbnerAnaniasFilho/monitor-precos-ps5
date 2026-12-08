@@ -254,6 +254,54 @@ def test_catalogo_da_camada_bruta_por_execucao(repo):
     assert repo.raw_responses_in_run(segunda) == []
 
 
+# --- Reprocessamento --------------------------------------------------------
+
+
+def test_execucoes_com_bruto_filtradas_por_id_e_loja(repo):
+    kabum = executar_coleta(repo, "kabum", RunStatus.OK)
+    executar_coleta(repo, "kabum", RunStatus.OK)  # sem bruto: fica de fora
+    americanas = executar_coleta(repo, "americanas", RunStatus.ERROR)
+    for run_id, store in ((kabum, "kabum"), (americanas, "americanas")):
+        repo.save_raw_responses(run_id, store, [arquivo_bruto(run_id)])
+
+    assert [run["id"] for run in repo.runs_with_raw_responses()] == [kabum, americanas]
+    [so_kabum] = repo.runs_with_raw_responses(store="kabum")
+    assert (so_kabum["id"], so_kabum["status"]) == (kabum, RunStatus.OK)
+    assert [run["id"] for run in repo.runs_with_raw_responses(run_ids=[americanas])] == [americanas]
+
+
+def test_troca_as_ofertas_da_execucao_e_marca_ok(repo, engine):
+    run_id = repo.start_run("kabum", AGORA)
+    repo.finish_run(run_id, RunStatus.ERROR, AGORA, error_message="ParseError('x')")
+    outra = repo.start_run("kabum", AGORA)
+    repo.save_offers(outra, [criar_oferta()])
+    repo.save_offers(run_id, [criar_oferta(store_product_id="velha")])
+
+    novas = [criar_oferta(store_product_id="1"), criar_oferta(store_product_id="2")]
+    repo.replace_run_offers(run_id, novas, error_message="reprocessada")
+
+    linhas = repo.offers_in_run(run_id)
+    assert [linha["offer_key"] for linha in linhas] == ["kabum:1", "kabum:2"]
+    assert len(repo.offers_in_run(outra)) == 1  # as outras execuções não mudam
+    with engine.connect() as conn:
+        status, total, mensagem = conn.execute(
+            select(runs.c.status, runs.c.offers_count, runs.c.error_message).where(
+                runs.c.id == run_id
+            )
+        ).one()
+    assert (status, total, mensagem) == (RunStatus.OK, 2, "reprocessada")
+
+
+def test_troca_que_falha_nao_apaga_nada(repo):
+    run_id = executar_coleta(repo, "kabum", RunStatus.OK)
+    repo.save_offers(run_id, [criar_oferta()])
+
+    with pytest.raises(ValueError, match="sem modelo"):
+        repo.replace_run_offers(run_id, [criar_oferta(model=None)], error_message=None)
+
+    assert len(repo.offers_in_run(run_id)) == 1
+
+
 # --- Configurações ---------------------------------------------------------
 
 

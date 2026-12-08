@@ -186,6 +186,52 @@ class Repository:
         with self._engine.connect() as conn:
             return [dict(row._mapping) for row in conn.execute(query)]
 
+    # --- Reprocessamento ----------------------------------------------------
+
+    def runs_with_raw_responses(
+        self, run_ids: Sequence[int] | None = None, store: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Execuções com respostas brutas no catálogo, da mais antiga para a mais nova.
+
+        Filtra pelos ids e pela loja, quando informados.
+        """
+        has_raw = exists().where(raw_responses.c.run_id == runs.c.id)
+        query = select(runs).where(has_raw).order_by(runs.c.id)
+        if run_ids is not None:
+            query = query.where(runs.c.id.in_(run_ids))
+        if store is not None:
+            query = query.where(runs.c.store == store)
+        with self._engine.connect() as conn:
+            return [dict(row._mapping) for row in conn.execute(query)]
+
+    def offers_in_run(self, run_id: int) -> list[dict[str, Any]]:
+        """As ofertas gravadas numa execução, como linhas de price_history."""
+        query = (
+            select(price_history)
+            .where(price_history.c.run_id == run_id)
+            .order_by(price_history.c.id)
+        )
+        with self._engine.connect() as conn:
+            return [dict(row._mapping) for row in conn.execute(query)]
+
+    def replace_run_offers(
+        self, run_id: int, offers: Sequence[Offer], error_message: str | None
+    ) -> None:
+        """Troca as ofertas de uma execução e a marca como ok, numa transação só.
+
+        É o que o reprocessamento grava: se algo falhar no meio, nada muda.
+        """
+        rows = [_offer_to_row(run_id, offer) for offer in offers]  # valida antes de apagar
+        with self._engine.begin() as conn:
+            conn.execute(delete(price_history).where(price_history.c.run_id == run_id))
+            if rows:
+                conn.execute(insert(price_history), rows)
+            conn.execute(
+                update(runs)
+                .where(runs.c.id == run_id)
+                .values(status=RunStatus.OK, offers_count=len(rows), error_message=error_message)
+            )
+
     # --- Alertas -----------------------------------------------------------
 
     def record_alert(

@@ -2,11 +2,14 @@
 
 import gzip
 import hashlib
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 from monitor_ps5.collectors.kabum import CATALOG_URL, parse_catalog
-from monitor_ps5.storage.raw import RawArchive, read_raw_file
+from monitor_ps5.storage.raw import RawArchive, ReplayClient, ReplayError, read_raw_file
 
 AGORA = datetime(2026, 12, 7, 15, 30, 5, tzinfo=UTC)
 FIXTURE_KABUM = Path(__file__).parent / "fixtures" / "kabum" / "consoles_playstation.html"
@@ -73,3 +76,64 @@ def test_resposta_guardada_do_kabum_gera_as_mesmas_ofertas(tmp_path):
     assert ofertas == parse_catalog(html.decode("utf-8"), collected_at=AGORA)
     # Comprimido, o arquivo ocupa uma fração do original.
     assert (tmp_path / guardado.path).stat().st_size < len(html) / 5
+
+
+# --- Cliente de repetição (reprocessamento) ---------------------------------
+
+URL = "https://loja.test/ps5"
+
+
+def catalogo(
+    tmp_path: Path,
+    status: int = 200,
+    content_type: str = "text/html; charset=utf-8",
+    corpo: bytes = "<html>Promoção</html>".encode(),
+) -> list[dict]:
+    """Guarda uma resposta e devolve o catálogo, como as linhas que viriam do banco."""
+    arquivo = criar_arquivo(tmp_path)
+    arquivo.record(URL, status, content_type, corpo)
+    return [asdict(guardado) for guardado in arquivo.flush("kabum", run_id=1)]
+
+
+def test_repete_a_resposta_guardada(tmp_path):
+    cliente = ReplayClient(tmp_path, catalogo(tmp_path))
+    assert cliente.get_text(URL) == "<html>Promoção</html>"
+
+
+def test_monta_o_texto_pelo_charset_guardado(tmp_path):
+    corpo = "<html>Promoção</html>".encode("latin-1")
+    linhas = catalogo(tmp_path, content_type="text/html; charset=iso-8859-1", corpo=corpo)
+    assert ReplayClient(tmp_path, linhas).get_text(URL) == "<html>Promoção</html>"
+
+
+def test_endereco_que_nao_foi_guardado(tmp_path):
+    cliente = ReplayClient(tmp_path, catalogo(tmp_path))
+    with pytest.raises(ReplayError, match="nenhuma resposta guardada para https://loja.test/outra"):
+        cliente.get_text("https://loja.test/outra")
+
+
+def test_resposta_guardada_de_erro_nao_e_repetida(tmp_path):
+    cliente = ReplayClient(tmp_path, catalogo(tmp_path, status=403, corpo=b"Cloudflare"))
+    with pytest.raises(ReplayError, match="HTTP 403"):
+        cliente.get_text(URL)
+
+
+def test_arquivo_que_sumiu(tmp_path):
+    linhas = catalogo(tmp_path)
+    (tmp_path / linhas[0]["path"]).unlink()
+    with pytest.raises(ReplayError, match="não encontrado"):
+        ReplayClient(tmp_path, linhas).get_text(URL)
+
+
+def test_arquivo_trocado_nao_confere_com_o_catalogo(tmp_path):
+    linhas = catalogo(tmp_path)
+    (tmp_path / linhas[0]["path"]).write_bytes(gzip.compress(b"<html>outra</html>"))
+    with pytest.raises(ReplayError, match="sha256"):
+        ReplayClient(tmp_path, linhas).get_text(URL)
+
+
+def test_arquivo_corrompido(tmp_path):
+    linhas = catalogo(tmp_path)
+    (tmp_path / linhas[0]["path"]).write_bytes(b"isto nao e gzip")
+    with pytest.raises(ReplayError, match="ilegível"):
+        ReplayClient(tmp_path, linhas).get_text(URL)

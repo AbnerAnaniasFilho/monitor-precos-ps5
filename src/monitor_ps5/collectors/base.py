@@ -5,8 +5,20 @@ classe que herde de Collector e implemente collect().
 """
 
 from abc import ABC, abstractmethod
+from typing import Protocol
 
 from monitor_ps5.models import Offer
+
+
+class PageFetcher(Protocol):
+    """O que um coletor precisa para baixar uma página.
+
+    Na coleta é o HttpClient; no reprocessamento, o ReplayClient da camada bruta,
+    que devolve as respostas guardadas. O coletor não sabe qual dos dois recebeu.
+    Basta ter o método get_text: não precisa herdar desta classe.
+    """
+
+    def get_text(self, url: str) -> str: ...
 
 
 class ParseError(Exception):

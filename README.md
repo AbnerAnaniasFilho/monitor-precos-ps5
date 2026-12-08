@@ -62,7 +62,7 @@ flowchart TD
 - **Extração** ([`collectors/`](src/monitor_ps5/collectors)): um coletor por loja, todos com a mesma interface. O KaBuM! entrega os produtos num JSON dentro da própria página (`__NEXT_DATA__`), mais estável que ler o HTML com seletores CSS. A Pichau (coletor desligado, veja as limitações) usa a versão nova do Next.js, em que esse JSON vem dividido em pedaços de texto (`self.__next_f.push`) que o coletor junta antes de ler. A Americanas tem uma API pública de catálogo (plataforma VTEX). O cliente HTTP ([`http_client.py`](src/monitor_ps5/http_client.py)) respeita o `robots.txt`, espera entre as requisições e só tenta de novo em erros temporários (timeout, 429, 5xx), com espera crescente.
 - **Transformação** ([`transform/`](src/monitor_ps5/transform)): converte os preços para centavos e classifica cada título em um modelo de console ou em descarte ([`classifier.py`](src/monitor_ps5/transform/classifier.py)).
 - **Carga** ([`storage/`](src/monitor_ps5/storage)): SQLAlchemy Core. Todo acesso ao banco passa por [`repository.py`](src/monitor_ps5/storage/repository.py); o resto do código não escreve SQL.
-- **Camada bruta** ([`raw.py`](src/monitor_ps5/storage/raw.py)): o cliente HTTP entrega cada página baixada (inclusive um 403) a um gravador, e no fim de cada loja o pipeline grava as respostas em arquivos `.gz` em `data/raw/<data>/<loja>/`, mesmo que a coleta tenha falhado. Serve para reprocessar o histórico se um parser tiver bug e para investigar a página que quebrou um coletor. Os coletores nem sabem que ela existe.
+- **Camada bruta** ([`raw.py`](src/monitor_ps5/storage/raw.py)): o cliente HTTP entrega cada página baixada (inclusive um 403) a um gravador, e no fim de cada loja o pipeline grava as respostas em arquivos `.gz` em `data/raw/<data>/<loja>/`, mesmo que a coleta tenha falhado. Serve para reprocessar o histórico se um parser tiver bug e para investigar a página que quebrou um coletor. Os coletores nem sabem que ela existe. O [`reprocess.py`](src/monitor_ps5/reprocess.py) faz o caminho de volta: um cliente que repete as respostas guardadas toma o lugar do cliente HTTP, e os coletores rodam como numa coleta normal.
 - **Alerta** ([`alerts/`](src/monitor_ps5/alerts)): as duas regras, de preço e de volta ao estoque, são funções puras ([`rules.py`](src/monitor_ps5/alerts/rules.py)), testadas com tabelas de cenários. O envio usa a API HTTP do Telegram diretamente, sem biblioteca.
 - **Orquestração** ([`pipeline.py`](src/monitor_ps5/pipeline.py)): roda uma loja de cada vez, isoladas (a falha de uma não derruba as outras), registra cada execução em `runs` com status `ok`, `blocked` ou `error` e escreve os logs em JSON.
 
@@ -143,6 +143,7 @@ erDiagram
 - **Banco numa branch do próprio repositório.** O GitHub Actions não guarda arquivos entre uma execução e outra. A branch `dados` tem sempre um único commit, montado com `git commit-tree` e enviado com `push --force` ([`save_db.sh`](scripts/save_db.sh)), para o repositório não crescer a cada hora; o histórico já fica dentro do banco. Um artefato com retenção de 7 dias serve de backup.
 - **Relógio externo, com o do GitHub de reserva.** O agendamento do GitHub Actions disparou só 10 vezes em 3 dias, com 5 a 11 horas entre uma coleta e outra. Agora quem dispara é o [cron-job.org](https://cron-job.org), um serviço gratuito que chama a API do GitHub de hora em hora, com um token que só pode mexer no Actions deste repositório. O cron do GitHub continua no workflow como reserva: um job de verificação olha a hora do último commit da branch `dados` e só deixa coletar se a última coleta tiver mais de 90 minutos. Se o serviço externo parar, a coleta continua (no ritmo irregular), e as duas agendas nunca coletam em dobro.
 - **Camada bruta fora do banco.** Cada execução gera uns 150 KB de respostas comprimidas: dentro do SQLite, o banco passaria de 100 MB por mês e iria inteiro para a branch `dados` a cada hora. Por isso os arquivos ficam em disco (no Actions, num artefato de 30 dias) e o banco guarda só o catálogo, o mesmo desenho de um data lake: armazenamento barato para os arquivos e uma tabela de metadados apontando para eles.
+- **Reprocessar sem mexer nos coletores.** Um coletor só precisa de algo com `get_text(url)`: na coleta, o cliente HTTP; no reprocessamento, um cliente que devolve as respostas guardadas, depois de conferir cada arquivo com o sha256 do catálogo. O comando só compara, a menos que receba `--apply`; aí cada execução é trocada numa transação, e rodar de novo dá "igual".
 - **Alerta sem repetição.** A mesma oferta só gera alerta de novo se o total cair abaixo do último valor avisado, ou se ela tinha saído e voltou (comparando com a última coleta que deu certo; coleta bloqueada não conta como "sumiu"). O alerta só é registrado depois que o Telegram confirma o envio: se falhar, é tentado de novo na hora seguinte.
 - **Volta ao estoque decidida com dados.** As lojas não dizem "esgotado": o KaBuM! simplesmente tira o produto da lista (a página traz a categoria inteira), e os coletores descartam itens sem estoque. Então "voltou" é o modelo reaparecer depois de faltar. Antes de escolher a regra, simulei as candidatas sobre as 23 coletas reais dos primeiros dias: contar por oferta, com uma coleta de falta, daria 8 avisos em 4 dias, porque o KaBuM! tira e põe a mesma oferta a cada coleta; contar por modelo em cada loja, com 2 coletas seguidas de falta, deu 2. A regra procura a falta mais recente e só avisa se ela terminou depois do último aviso, o que também garante a nova tentativa se o Telegram falhar.
 - **Comandos do Telegram por polling**, porque o monitor não fica ligado para receber webhooks. O ponto de leitura das mensagens só avança depois da resposta: se algo falhar no meio, o comando é tratado de novo, e repetir um `/limite` não causa problema.
@@ -211,6 +212,22 @@ git show origin/dados:monitor.db > data\actions.db
 python -m monitor_ps5.plot --db data\actions.db
 ```
 
+### Reprocessar as respostas guardadas
+
+```
+python -m monitor_ps5.reprocess
+python -m monitor_ps5.reprocess --run 25 --store kabum
+python -m monitor_ps5.reprocess --apply
+```
+
+Roda os coletores e o classificador de hoje sobre as respostas guardadas na camada bruta, sem acessar as lojas, e compara com o histórico. Para cada execução, diz se ficou igual ou o que mudaria: ofertas novas, ofertas que sumiram e campos alterados. Serve para testar uma mudança num coletor ou no classificador com dados reais antes de subir. Por padrão, só compara; com `--apply`, grava as diferenças no banco, cada execução numa transação, e uma coleta que tinha falhado e agora dá certo passa a `ok`. Nunca envia alertas. Código de saída: 0 sem pendências, 1 se houver diferença não gravada ou falha, 2 para erro de uso.
+
+Para reprocessar uma coleta do GitHub Actions, baixe o banco como no gráfico e o artefato `bruto-<número da execução>` na página da execução. O "Extrair tudo" do Windows cria uma pasta com o nome do zip dentro de `data\raw`; aponte para ela com `--raw-dir`:
+
+```
+python -m monitor_ps5.reprocess --db data\actions.db --raw-dir data\raw\bruto-13
+```
+
 ## GitHub Actions
 
 - [`ci.yml`](.github/workflows/ci.yml): a cada push e pull request, roda `ruff format --check`, `ruff check` e `pytest`.
@@ -258,7 +275,8 @@ monitor-precos-ps5/
 │   ├── storage/              # schema.py, repository.py, raw.py (camada bruta)
 │   ├── alerts/               # rules.py, telegram.py, commands.py
 │   ├── pipeline.py
-│   └── plot.py               # python -m monitor_ps5.plot
+│   ├── plot.py               # python -m monitor_ps5.plot
+│   └── reprocess.py          # python -m monitor_ps5.reprocess [--run 25] [--apply]
 ├── scripts/                  # restore_db.sh e save_db.sh (Actions), telegram_check.py
 ├── tests/                    # pytest; fixtures/ com respostas reais das lojas
 └── .github/workflows/        # ci.yml, collect.yml
@@ -276,6 +294,7 @@ monitor-precos-ps5/
 - **Classificação pelo título.** A regra se baseia em palavras e pode errar com títulos fora do padrão. O "825 GB" existe tanto no PS5 original quanto no Slim Digital de 2025, então o original só é reconhecido pelo código CFI-1xxx. O preço mínimo de R$ 1.500 é a segunda linha de defesa contra acessórios.
 - **O total não inclui frete**, nem preço de assinatura (KaBuM! Prime) ou cupons. Na Americanas, o parcelamento considerado é o de Visa ou Mastercard; o cartão da loja fica de fora.
 - **Camada bruta com prazo.** No Actions, as respostas brutas ficam 30 dias nos artefatos. Depois disso, só o histórico já processado continua, e não dá mais para reprocessar aquela coleta.
+- **Reprocessar o banco do Actions é manual.** O `--apply` grava no arquivo de banco indicado. Levar a correção para a branch `dados` exigiria subir o banco de volta entre duas coletas de hora em hora, o que o projeto não faz.
 - **Sem migrações de banco.** As tabelas são criadas com `create_all`, que cria tabelas novas (é assim que `raw_responses` entra num banco antigo) mas não altera as existentes: mudar uma coluna exige ajustar o banco à mão (ou adotar o Alembic).
 - **Testado só com SQLite.** Com SQLAlchemy Core, trocar para Postgres deve exigir só a `DATABASE_URL` e o driver (`psycopg`), mas isso não foi testado.
 
@@ -288,12 +307,12 @@ monitor-precos-ps5/
 - **Git além do `add` e do `commit`.** Para guardar o banco sem o repositório crescer a cada hora, o Actions monta o commit com `hash-object`, `mktree` e `commit-tree`.
 - **Separar o dado bruto do processado.** Guardar a resposta original de cada loja, antes de qualquer leitura, permite refazer o processamento depois. Medir antes de decidir onde guardar (uns 150 KB por execução) mostrou que o banco não era o lugar: arquivos num armazenamento barato e um catálogo no banco, como num data lake.
 - **Testar a regra nos dados antes de escrever o código.** A regra óbvia para "voltou ao estoque" teria mandado 8 avisos em 4 dias, quase todos da mesma oferta indo e voltando. Simular as alternativas no histórico real mostrou o problema e o parâmetro certo antes de existir uma linha de código.
+- **Trocar a peça sem mexer em quem a usa.** Os coletores só dependem de algo com `get_text(url)` (um `Protocol`: uma interface que ninguém precisa declarar, basta ter o método). Foi isso que deixou reprocessar o histórico entregando a eles um cliente que devolve as respostas guardadas, sem mudar a lógica de nenhum coletor.
 - **Medir antes de confiar no agendador.** O cron do GitHub parecia funcionar, mas contar as execuções pela API mostrou 10 coletas em 3 dias, em vez de 72. Um relógio externo resolveu, e manter o antigo como reserva exigiu uma verificação para as duas agendas não coletarem em dobro.
 - **Coletar dados com responsabilidade.** Ler o `robots.txt`, preferir APIs e dados estruturados a seletores CSS e aceitar que uma loja fica de fora quando bloqueia robôs.
 
 ## Próximos passos
 
-- Comando para reprocessar as respostas brutas guardadas, rodando os coletores de novo sobre elas.
 - Rever o mínimo de coletas do aviso de volta ao estoque depois de alguns dias de coleta de hora em hora.
 - Coletar a Fast Shop (mesma API da Americanas) se ela voltar a vender PS5; sondar de novo Casas Bahia e Carrefour, e a Terabyte quando voltar a ter PS5 em estoque.
 - Religar a Pichau se o Cloudflare deixar de bloquear o GitHub Actions.

@@ -15,8 +15,7 @@ from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlencode
 
-from monitor_ps5.collectors.base import Collector, ParseError
-from monitor_ps5.http_client import HttpClient
+from monitor_ps5.collectors.base import Collector, PageFetcher, ParseError
 from monitor_ps5.models import Offer
 from monitor_ps5.transform.prices import to_cents
 
@@ -40,7 +39,7 @@ class AmericanasCollector(Collector):
     name = STORE
 
     def __init__(
-        self, client: HttpClient, allowed_sellers: Collection[str] = ("AMERICANAS SA",)
+        self, client: PageFetcher, allowed_sellers: Collection[str] = ("AMERICANAS SA",)
     ) -> None:
         self._client = client
         self._allowed_sellers = set(allowed_sellers)

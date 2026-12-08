@@ -16,10 +16,17 @@ barato e um catálogo de metadados apontando para eles.
 
 import gzip
 import hashlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
+from typing import Any
+
+import httpx
+
+# Pasta padrão da camada bruta, relativa à pasta onde o monitor roda. No GitHub
+# Actions, ela vira um artefato (ver collect.yml).
+DEFAULT_RAW_DIR = Path("data") / "raw"
 
 
 def _utc_now() -> datetime:
@@ -97,6 +104,45 @@ class RawArchive:
 def read_raw_file(base_dir: Path, path: str) -> bytes:
     """Lê de volta uma resposta guardada, já descomprimida."""
     return gzip.decompress((base_dir / path).read_bytes())
+
+
+class ReplayError(Exception):
+    """A resposta pedida não pode ser repetida: não foi guardada, sumiu ou não confere."""
+
+
+class ReplayClient:
+    """Faz o papel do HttpClient no reprocessamento: devolve as respostas guardadas.
+
+    Os coletores pedem as páginas com get_text(url), como numa coleta normal, e
+    recebem o que a loja respondeu naquela execução, sem acessar a loja. Recebe
+    as linhas do catálogo (tabela raw_responses) de uma execução.
+    """
+
+    def __init__(self, base_dir: Path, catalog: Iterable[Mapping[str, Any]]) -> None:
+        self._base_dir = base_dir
+        self._catalog = {row["url"]: row for row in catalog}
+
+    def get_text(self, url: str) -> str:
+        row = self._catalog.get(url)
+        if row is None:
+            raise ReplayError(f"nenhuma resposta guardada para {url}")
+        status, path = row["status_code"], row["path"]
+        if not 200 <= status < 300:
+            raise ReplayError(f"a resposta guardada de {url} é HTTP {status}")
+        try:
+            body = read_raw_file(self._base_dir, path)
+        except FileNotFoundError:
+            raise ReplayError(f"arquivo bruto não encontrado: {path}") from None
+        except (OSError, EOFError) as exc:  # .gz corrompido ou cortado no meio
+            raise ReplayError(f"arquivo bruto ilegível: {path} ({exc})") from None
+        if hashlib.sha256(body).hexdigest() != row["sha256"]:
+            raise ReplayError(f"arquivo bruto não confere com o catálogo (sha256): {path}")
+        # O próprio httpx monta o texto, pelo charset do content-type guardado:
+        # assim ele sai igual ao que o coletor recebeu na coleta original.
+        response = httpx.Response(
+            status, headers={"content-type": row["content_type"]}, content=body
+        )
+        return response.text
 
 
 def _extension(content_type: str) -> str:

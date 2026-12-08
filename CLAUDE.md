@@ -64,7 +64,15 @@ Dependências: `httpx`, `beautifulsoup4`, `lxml`, `SQLAlchemy`, `python-dotenv`,
   - Fora do banco porque cada execução gera uns 150 KB comprimidos (medido em 08/12/2026: KaBuM! 52 KB, Americanas 2 páginas com 95 KB). Dentro do SQLite seriam ~100 MB por mês, enviados inteiros para a branch pública `dados` a cada hora, e o GitHub recusa arquivo acima de 100 MB.
   - No Actions: artefato `bruto-<número da execução>`, com retenção de 30 dias, `if: !cancelled()` (sobe até se a coleta falhar) e `if-no-files-found: ignore`. Os caminhos dentro do artefato são os da coluna `path`.
   - `config.toml`: `save_raw_responses = true` em `[collection]`. Se a chave faltar, fica desligado. Vale também em `--dry-run`.
-  - Reprocessar: `read_raw_file(base_dir, path)` devolve os bytes originais (há um teste em que a página guardada do KaBuM! gera as mesmas ofertas). O comando `python -m monitor_ps5.reprocess` ainda não existe.
+  - `read_raw_file(base_dir, path)` devolve os bytes originais. `DEFAULT_RAW_DIR` (`data/raw`) fica em `raw.py` e é usado pelo `__main__` e pelo reprocessamento.
+- **Reprocessamento** (`reprocess.py`, etapa 18, decisão de 08/12/2026): `python -m monitor_ps5.reprocess [--db arquivo] [--raw-dir pasta] [--run ID ...] [--store loja] [--apply] [-v]`. Roda os coletores e o `transform_offers` de hoje sobre o bruto guardado, sem acessar as lojas, e compara com `price_history`.
+  - `ReplayClient` (em `raw.py`) faz o papel do `HttpClient`: `get_text(url)` devolve a resposta guardada daquela URL na execução. Levanta `ReplayError` se a URL não foi guardada, se o status não é 2xx, se o arquivo sumiu, está ilegível ou não confere com o sha256 do catálogo. O texto é montado com `httpx.Response(status, headers={"content-type": ...}, content=body).text`, igual à coleta original. Os coletores recebem um `PageFetcher` (`Protocol` em `collectors/base.py`, só com `get_text`), então aceitam os dois clientes sem mudança de lógica.
+  - Lojas desligadas também são reprocessadas (`replace(store, enabled=True)`): não há acesso à loja. Vale o `config.toml` atual (vendedores aceitos, preço mínimo). `collected_at` das ofertas refeitas = maior `fetched_at` das respostas da execução.
+  - Resultado por execução (`Outcome`): `igual`, `diferente` (ofertas novas, sumidas e campos de `COMPARED_FIELDS` alterados; `collected_at` fica fora), `pulada` (status diferente de `ok`/`error`, loja fora do config ou `ReplayError`) ou `falhou` (o coletor de hoje levanta exceção: é um achado).
+  - Padrão: só compara. `--apply`: para cada `diferente`, `repo.replace_run_offers()` apaga e regrava as ofertas da execução numa transação e marca `ok`; uma coleta `error` recuperada fica com `error_message = "reprocessada em <data> UTC; erro original: ..."`. Nunca envia alerta nem mexe em `alerts_sent`/`restock_alerts_sent`.
+  - Código de saída: 0 sem pendências; 1 com `diferente` não gravada ou `falhou`; 2 erro de uso (config, banco ou pasta inexistente, banco sem `raw_responses`).
+  - Dados do Actions: banco com `git show origin/dados:monitor.db > data\actions.db` e artefato `bruto-<n>`. O "Extrair tudo" do Windows cria a pasta `data\raw\bruto-<n>`, então é preciso `--raw-dir data\raw\bruto-<n>`; sem isso, as execuções saem como `pulada` ("arquivo bruto não encontrado"). O `--apply` não volta para a branch `dados` (exigiria subir o banco entre duas coletas).
+  - Primeira execução real (08/12/2026): as coletas 25 e 26 do Actions (artefato `bruto-13`) e os brutos locais deram `igual`; numa cópia adulterada do banco, o relatório mostrou as diferenças, o `--apply` corrigiu e a nova comparação deu `igual`.
 - **Alerta:** `alerts/rules.py` tem a regra como função pura (`should_alert`, argumentos só por nome). `alerts/telegram.py` envia por POST direto na API (sem biblioteca) com `parse_mode=HTML` e `html.escape` no título e na URL. O alerta só deve ser registrado em `alerts_sent` **depois** do envio dar certo, para ser tentado de novo na próxima execução se falhar.
 - **Volta ao estoque** (etapa 15, decisão de 08/12/2026): aviso com qualquer preço quando um **modelo** reaparece numa loja depois de faltar `restock_min_missed_runs` (padrão 2) coletas `ok` seguidas. Interruptor `restock_alerts` em `[alert]`; se a chave faltar, fica desligado.
   - Sinal: ausência. A página do KaBuM! traz a categoria inteira (`totalItemsCount` 25, `totalPagesCount` 1, página de 40) e só lista produtos disponíveis; Americanas (estoque 0) e Pichau (`OUT_OF_STOCK`) já são descartadas pelos coletores. Não há campo "esgotado" a guardar.
@@ -132,7 +140,8 @@ monitor-precos-ps5/
 │   ├── storage/              # schema.py, repository.py, raw.py (camada bruta)
 │   ├── alerts/               # rules.py, telegram.py, commands.py
 │   ├── pipeline.py
-│   └── plot.py               # python -m monitor_ps5.plot [--db arquivo] [--daily]
+│   ├── plot.py               # python -m monitor_ps5.plot [--db arquivo] [--daily]
+│   └── reprocess.py          # python -m monitor_ps5.reprocess [--run ID] [--apply]
 ├── scripts/                  # restore_db.sh e save_db.sh (Actions), telegram_check.py
 ├── tests/                    # pytest, sem acessar a rede (fixtures em tests/fixtures/<loja>/)
 ├── data/                     # monitor.db local
@@ -161,6 +170,7 @@ monitor-precos-ps5/
 | 15 | Alerta "voltou ao estoque" | feito |
 | 16 | Coletor genérico de JSON-LD (plano B para lojas sem API nem JSON próprio) | descartada (nenhuma loja com JSON-LD e PS5 acessível pelo Actions; o da Terabyte só traz o preço Pix, 08/12/2026) |
 | 17 | Disparo externo de hora em hora (cron-job.org), com o cron do GitHub de reserva | feito |
+| 18 | Reprocessar o histórico a partir da camada bruta (`python -m monitor_ps5.reprocess`) | feito |
 | depois | Refazer a simulação do aviso de volta ao estoque com alguns dias de coleta por hora | |
 | depois | Fast Shop quando vender PS5 (mesma API VTEX da Americanas); Terabyte quando tiver PS5 em estoque e se o Cloudflare deixar (o JSON-LD só traz o preço Pix); Pichau, Casas Bahia e Carrefour só se pararem de bloquear | |
 | depois | Gráfico no README (`docs/historico.png`, o `.gitignore` já libera) quando houver algumas semanas de histórico | |
