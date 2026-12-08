@@ -40,7 +40,7 @@ Muitas lojas anunciam um preço baixo que só vale no Pix. Para quem compra parc
 
 ```mermaid
 flowchart TD
-    cron["GitHub Actions<br/>de hora em hora"] --> restore["Baixa o banco SQLite<br/>da branch dados"]
+    cron["cron-job.org dispara<br/>o GitHub Actions<br/>de hora em hora"] --> restore["Baixa o banco SQLite<br/>da branch dados"]
     restore --> commands["Lê os comandos do Telegram<br/>(/limite)"]
     commands --> extract
 
@@ -141,6 +141,7 @@ erDiagram
 - **Datas em UTC no banco**, convertidas para o horário de Brasília só na hora de mostrar. O gráfico agrupa pelo dia daqui: em UTC, a coleta das 22h já seria o dia seguinte.
 - **SQLAlchemy Core**, sem ORM: as consultas continuam visíveis no código, e o mesmo código gera o SQL do SQLite e do Postgres.
 - **Banco numa branch do próprio repositório.** O GitHub Actions não guarda arquivos entre uma execução e outra. A branch `dados` tem sempre um único commit, montado com `git commit-tree` e enviado com `push --force` ([`save_db.sh`](scripts/save_db.sh)), para o repositório não crescer a cada hora; o histórico já fica dentro do banco. Um artefato com retenção de 7 dias serve de backup.
+- **Relógio externo, com o do GitHub de reserva.** O agendamento do GitHub Actions disparou só 10 vezes em 3 dias, com 5 a 11 horas entre uma coleta e outra. Agora quem dispara é o [cron-job.org](https://cron-job.org), um serviço gratuito que chama a API do GitHub de hora em hora, com um token que só pode mexer no Actions deste repositório. O cron do GitHub continua no workflow como reserva: um job de verificação olha a hora do último commit da branch `dados` e só deixa coletar se a última coleta tiver mais de 90 minutos. Se o serviço externo parar, a coleta continua (no ritmo irregular), e as duas agendas nunca coletam em dobro.
 - **Camada bruta fora do banco.** Cada execução gera uns 150 KB de respostas comprimidas: dentro do SQLite, o banco passaria de 100 MB por mês e iria inteiro para a branch `dados` a cada hora. Por isso os arquivos ficam em disco (no Actions, num artefato de 30 dias) e o banco guarda só o catálogo, o mesmo desenho de um data lake: armazenamento barato para os arquivos e uma tabela de metadados apontando para eles.
 - **Alerta sem repetição.** A mesma oferta só gera alerta de novo se o total cair abaixo do último valor avisado, ou se ela tinha saído e voltou (comparando com a última coleta que deu certo; coleta bloqueada não conta como "sumiu"). O alerta só é registrado depois que o Telegram confirma o envio: se falhar, é tentado de novo na hora seguinte.
 - **Volta ao estoque decidida com dados.** As lojas não dizem "esgotado": o KaBuM! simplesmente tira o produto da lista (a página traz a categoria inteira), e os coletores descartam itens sem estoque. Então "voltou" é o modelo reaparecer depois de faltar. Antes de escolher a regra, simulei as candidatas sobre as 23 coletas reais dos primeiros dias: contar por oferta, com uma coleta de falta, daria 8 avisos em 4 dias, porque o KaBuM! tira e põe a mesma oferta a cada coleta; contar por modelo em cada loja, com 2 coletas seguidas de falta, deu 2. A regra procura a falta mais recente e só avisa se ela terminou depois do último aviso, o que também garante a nova tentativa se o Telegram falhar.
@@ -213,9 +214,22 @@ python -m monitor_ps5.plot --db data\actions.db
 ## GitHub Actions
 
 - [`ci.yml`](.github/workflows/ci.yml): a cada push e pull request, roda `ruff format --check`, `ruff check` e `pytest`.
-- [`collect.yml`](.github/workflows/collect.yml): coleta de hora em hora (ou na hora, pelo botão **Run workflow**), baixando o banco da branch `dados` antes e guardando depois. As respostas brutas de cada execução ficam 30 dias no artefato `bruto-<número da execução>`, na página da execução ou com `gh run download`. Os caminhos dentro do artefato são os da coluna `path` de `raw_responses`.
+- [`collect.yml`](.github/workflows/collect.yml): coleta de hora em hora, disparada pelo cron-job.org (ou na hora, pelo botão **Run workflow**), baixando o banco da branch `dados` antes e guardando depois. O agendamento do próprio GitHub é reserva: só coleta se a última coleta tiver mais de 90 minutos. As respostas brutas de cada execução ficam 30 dias no artefato `bruto-<número da execução>`, na página da execução ou com `gh run download`. Os caminhos dentro do artefato são os da coluna `path` de `raw_responses`.
 
 Para rodar num fork, cadastre `TELEGRAM_BOT_TOKEN` e `TELEGRAM_CHAT_ID` em *Settings → Secrets and variables → Actions*.
+
+### Disparo de hora em hora (cron-job.org)
+
+1. No GitHub, crie um token em *Settings → Developer settings → Personal access tokens → Fine-grained tokens*, com acesso só a este repositório, a permissão **Actions: Read and write** e validade de até 1 ano.
+2. No [cron-job.org](https://cron-job.org), crie um cronjob:
+   - URL: `https://api.github.com/repos/<usuário>/<repositório>/actions/workflows/collect.yml/dispatches`;
+   - agenda: de hora em hora (aqui, no minuto 23);
+   - método `POST`, com o corpo `{"ref":"main"}`;
+   - cabeçalhos `Authorization: Bearer <token>`, `Accept: application/vnd.github+json`, `X-GitHub-Api-Version: 2026-03-10` e `Content-Type: application/json`;
+   - aviso por e-mail quando a execução falhar.
+3. Teste: a resposta esperada é `204`, e uma coleta nova aparece na aba Actions.
+
+O token fica guardado no cron-job.org, por isso a permissão mínima: com ele dá para disparar e cancelar coletas, mas não para mudar o código nem o banco. Quando ele vencer, as chamadas falham, o cron-job.org avisa por e-mail e é só gerar outro. Sem esse passo, a coleta roda só pelo agendamento do GitHub, no ritmo irregular dele.
 
 ## Testes e qualidade
 
@@ -255,8 +269,8 @@ monitor-precos-ps5/
 - **Poucas lojas.** Em sondagens de dezembro de 2026, Magazine Luiza, Casas Bahia, Carrefour e Gazin responderam 403 (proteção contra robôs); coletar delas exigiria burlar a proteção. A Magalu entra pela Americanas, onde vende como lojista. O Submarino saiu do ar e o Shoptime redireciona para a Americanas. A Fast Shop tem a mesma API da Americanas, mas não vendia PS5. A Terabyte publica os dados do produto em JSON-LD (o formato padrão de dados estruturados das páginas), mas estava sem PS5 em estoque, o JSON-LD só traz o preço no Pix (sem o parcelamento, que é o que o alerta compara) e o site tem a mesma proteção do Cloudflare que bloqueou a Pichau no GitHub Actions. Buscapé e Zoom bloqueiam assistentes de IA no `robots.txt`. A Amazon ficou de fora: a API de produtos só libera acesso a afiliados com vendas recentes, e os termos de uso proíbem robôs. No Mercado Livre, a API oficial entrega o catálogo de produtos, mas não libera mais o preço de anúncios de outros vendedores: em dezembro de 2026, ela respondeu 403 tanto com token de aplicativo quanto com login de usuário.
 - **Sites mudam.** Se o KaBuM! ou a Pichau mudarem o JSON da página, ou a VTEX mudar a API, o coletor quebra. O formato da Pichau é interno do Next.js, o mais sujeito a mudar. A coleta fica com status `error` em `runs`, e o Actions marca falha se nenhuma loja funcionar. Os testes usam respostas salvas, então só pegam a mudança quando elas forem atualizadas.
 - **Pichau desligada.** O `robots.txt` da Pichau libera a página de consoles, e de uma conexão residencial ela abre normalmente. Mas, na primeira coleta no GitHub Actions, o Cloudflare da loja respondeu 403 aos servidores do GitHub. As outras lojas não foram afetadas (a coleta da Pichau ficou `blocked`), e a loja foi desligada no `config.toml` para não insistir depois do bloqueio. O coletor e os testes continuam no projeto, prontos para religar.
-- **Horário do GitHub Actions sem garantia.** O agendamento pode atrasar ou pular execuções em horários de pico, e o GitHub desliga agendamentos de repositórios públicos sem atividade há 60 dias. No começo deste projeto, o cron passou um dia sem disparar; a solução conhecida é trocar o minuto do cron e desligar e religar o workflow. Depois disso ele passou a disparar, mas pouco: de 4 a 7 de dezembro de 2026 foram 10 coletas agendadas em 3 dias, com intervalos de 5 a 11 horas.
-- **Estoque deduzido pela ausência.** Sem um campo "esgotado" nas lojas, um modelo que some pode ter esgotado ou só saído do ar. Com o agendamento irregular do Actions, 2 coletas podem ser muitas horas, e uma falta curta entre elas passa despercebida. Ao ligar o aviso num banco que já tem histórico, uma volta recente ainda não avisada sai na primeira execução.
+- **A coleta de hora em hora depende de um serviço externo.** O agendamento do GitHub atrasa e pula execuções (de 4 a 7 de dezembro de 2026 foram 10 coletas em 3 dias, com intervalos de 5 a 11 horas), por isso quem dispara é o cron-job.org. Se ele parar, a coleta volta ao ritmo irregular do GitHub até alguém perceber. O GitHub também desliga workflows agendados de repositórios públicos sem atividade há 60 dias; aí é preciso religar o workflow na aba Actions.
+- **Estoque deduzido pela ausência.** Sem um campo "esgotado" nas lojas, um modelo que some pode ter esgotado ou só saído do ar. O mínimo de 2 coletas foi escolhido quando elas aconteciam a cada ~8 horas; com a coleta de hora em hora, ele precisa ser conferido de novo no histórico, porque faltas curtas do KaBuM! podem virar avisos. Ao ligar o aviso num banco que já tem histórico, uma volta recente ainda não avisada sai na primeira execução.
 - **O `/limite` responde com atraso.** Sem servidor ligado, o comando só é lido na execução seguinte (até cerca de 1 hora depois).
 - **Comandos num lugar só.** O PC e o Actions têm bancos separados. Se os dois rodarem sem `--dry-run`, quem rodar primeiro consome o `/limite` e o outro nunca o vê. Com o agendamento no ar, rodar localmente só com `--dry-run`.
 - **Classificação pelo título.** A regra se baseia em palavras e pode errar com títulos fora do padrão. O "825 GB" existe tanto no PS5 original quanto no Slim Digital de 2025, então o original só é reconhecido pelo código CFI-1xxx. O preço mínimo de R$ 1.500 é a segunda linha de defesa contra acessórios.
@@ -274,12 +288,13 @@ monitor-precos-ps5/
 - **Git além do `add` e do `commit`.** Para guardar o banco sem o repositório crescer a cada hora, o Actions monta o commit com `hash-object`, `mktree` e `commit-tree`.
 - **Separar o dado bruto do processado.** Guardar a resposta original de cada loja, antes de qualquer leitura, permite refazer o processamento depois. Medir antes de decidir onde guardar (uns 150 KB por execução) mostrou que o banco não era o lugar: arquivos num armazenamento barato e um catálogo no banco, como num data lake.
 - **Testar a regra nos dados antes de escrever o código.** A regra óbvia para "voltou ao estoque" teria mandado 8 avisos em 4 dias, quase todos da mesma oferta indo e voltando. Simular as alternativas no histórico real mostrou o problema e o parâmetro certo antes de existir uma linha de código.
+- **Medir antes de confiar no agendador.** O cron do GitHub parecia funcionar, mas contar as execuções pela API mostrou 10 coletas em 3 dias, em vez de 72. Um relógio externo resolveu, e manter o antigo como reserva exigiu uma verificação para as duas agendas não coletarem em dobro.
 - **Coletar dados com responsabilidade.** Ler o `robots.txt`, preferir APIs e dados estruturados a seletores CSS e aceitar que uma loja fica de fora quando bloqueia robôs.
 
 ## Próximos passos
 
 - Comando para reprocessar as respostas brutas guardadas, rodando os coletores de novo sobre elas.
-- Disparar a coleta por um agendador externo (chamando o `workflow_dispatch`), para ela rodar de fato de hora em hora.
+- Rever o mínimo de coletas do aviso de volta ao estoque depois de alguns dias de coleta de hora em hora.
 - Coletar a Fast Shop (mesma API da Americanas) se ela voltar a vender PS5; sondar de novo Casas Bahia e Carrefour, e a Terabyte quando voltar a ter PS5 em estoque.
 - Religar a Pichau se o Cloudflare deixar de bloquear o GitHub Actions.
 - Mostrar aqui o gráfico, quando o histórico tiver algumas semanas.

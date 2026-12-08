@@ -1,12 +1,17 @@
-# Coleta agendada: de hora em hora, baixa o banco, coleta, alerta e guarda o banco.
+# Coleta de hora em hora: baixa o banco, coleta, alerta e guarda o banco.
+#
+# Quem dispara de hora em hora é o cron-job.org, chamando a API do GitHub (evento
+# workflow_dispatch, o mesmo do botão "Run workflow"). O cron do próprio GitHub
+# atrasava horas (10 coletas em 3 dias) e ficou de reserva: o job "verificar" só
+# deixa ele coletar se a última coleta tiver mais de 90 minutos.
 name: Coleta de preços
 
 on:
   schedule:
-    # Minuto 23 de toda hora (o cron do GitHub é sempre em UTC). O minuto 0 é o
-    # mais congestionado do GitHub Actions, e as execuções nele atrasam mais.
+    # Reserva. Minuto 23 de toda hora (o cron do GitHub é sempre em UTC). O minuto
+    # 0 é o mais congestionado do GitHub Actions, e as execuções nele atrasam mais.
     - cron: "23 * * * *"
-  workflow_dispatch: # botão "Run workflow" na aba Actions, para rodar na hora
+  workflow_dispatch: # cron-job.org e botão "Run workflow": esses coletam sempre
 
 # Duas coletas ao mesmo tempo baixariam o mesmo banco, e o push de uma apagaria
 # o da outra. Com o grupo, a segunda espera a primeira terminar.
@@ -18,7 +23,37 @@ permissions:
   contents: write # para o push na branch dados
 
 jobs:
+  # Só roda no agendamento do GitHub. Toda coleta grava o banco na branch dados,
+  # até quando falha, então a hora do commit dela é a hora da última coleta.
+  verificar:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      pular: ${{ steps.idade.outputs.pular }}
+    steps:
+      - name: Ver há quanto tempo foi a última coleta
+        id: idade
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LIMITE_MINUTOS: 90 # o cron-job.org coleta a cada 60: 90 = perdeu uma hora
+        run: |
+          if ! ultima=$(gh api "repos/$GITHUB_REPOSITORY/commits/dados" --jq .commit.committer.date); then
+            echo "::warning::não deu para ver a última coleta; coletando mesmo assim"
+            exit 0
+          fi
+          minutos=$(( ($(date +%s) - $(date -d "$ultima" +%s)) / 60 ))
+          echo "última coleta: $ultima (há $minutos minutos)"
+          if [ "$minutos" -lt "$LIMITE_MINUTOS" ]; then
+            echo "pular=true" >> "$GITHUB_OUTPUT"
+            echo "o cron-job.org está em dia: o agendamento do GitHub não coleta"
+          fi
+
   coleta:
+    needs: verificar
+    # Coleta se a verificação mandou, se ela nem rodou (cron-job.org ou botão) ou
+    # se ela falhou: na dúvida, coletar a mais é melhor que deixar de coletar.
+    if: ${{ !cancelled() && needs.verificar.outputs.pular != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
