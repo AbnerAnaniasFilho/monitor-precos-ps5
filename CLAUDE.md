@@ -81,7 +81,17 @@ Dependências: `httpx`, `beautifulsoup4`, `lxml`, `SQLAlchemy`, `python-dotenv`,
   - `lowest_by_model` (exercício): descarta ofertas sem total parcelado, arredonda a hora para baixo (`dt.floor`) e faz `pivot_table` com o menor total de cada modelo por hora ou por dia, juntando as lojas.
   - Desenho com `Figure` direto, sem `pyplot` (não abre janela nem precisa de interface gráfica). Modelos na ordem do `ConsoleModel`, cada um com cor fixa; linha tracejada do limite em uso (o do Telegram, se houver); eixo y em reais; eixo x com `ConciseDateFormatter` em formato brasileiro; legenda fora da área do gráfico. Com uma coleta só, o eixo x mostra uma hora para cada lado (sem isso, abriria em anos).
   - Código de saída: 0 ok, 1 sem preço parcelado no histórico, 2 erro (configuração, banco sem as tabelas, `--db` que não existe — conferido antes, porque o SQLite criaria um banco vazio).
-- **Mercado Livre:** o endpoint público `/sites/MLB/search` responde 403 (conferido em 30/11/2026). Usar os endpoints de catálogo (`/products/search`, `/products/{id}/items`) com token de aplicativo (client_credentials). A criação de app passa por análise do Mercado Livre: pedido enviado em 30/11/2026 (uso pessoal, só leitura), aguardando aprovação. Por isso a etapa 2 virou o KaBuM!.
+- **Mercado Livre (descartado, sondagem de 07/12/2026):** foi criado um app de uso pessoal com os fluxos Client Credentials, Authorization Code e Refresh Token. Todas as permissões estão em leitura, porque o formulário não aceita "Sem acesso". O token `client_credentials` funciona (HTTP 200, vale 6 horas) e o catálogo responde (`/products/search` com `domain_id=MLB-GAME_CONSOLES` e `/products/{id}`), mas sem preço: `buy_box_winner` vem `null`.
+  - Anúncios e preços dão 403:
+    - `/sites/MLB/search`: `forbidden`.
+    - `/products/{id}/items`: `PA_UNAUTHORIZED_RESULT_FROM_POLICIES`.
+    - `/items/{id}`: `access_denied`. Um ID inexistente dá 404, porque a API confere se o anúncio existe antes de checar a permissão.
+    - `/items/{id}/prices` e `/items/{id}/sale_price`.
+    - `/items?ids=`: `ResourceDeprecated`, "client no longer allowed to consume this resource".
+  - Com token de usuário (Authorization Code) o resultado é o mesmo.
+  - Conclusão: a API não libera mais dados de anúncios de outros vendedores. Não contornar.
+  - A página pública do produto só entra pela etapa 16 (JSON-LD), se o `robots.txt` permitir e não houver bloqueio anti-robô.
+  - Os scripts de sondagem ficaram fora do repositório. Para quem fez o teste: revogar a autorização do app na conta e apagar os tokens do `.env`.
 
 ## Estrutura do projeto
 
@@ -122,9 +132,12 @@ monitor-precos-ps5/
 | 7 | GitHub Actions: CI + coleta agendada + branch `dados` | feito |
 | 8 | Coletor Americanas (no lugar da Magalu, que bloqueia robôs) | feito |
 | 9 | Coletor Amazon | descartada (API só para afiliado com vendas; termos proíbem robôs) |
-| 10 | Coletor Mercado Livre (quando o app for aprovado) | |
+| 10 | Coletor Mercado Livre | descartada (a API não libera mais preço de anúncios de outros vendedores, 07/12/2026) |
 | 11 | Gráfico do histórico (`python -m monitor_ps5.plot`) | feito |
 | 12 | README final com Mermaid e limitações | feito |
 | 13 | Coletor Pichau | feito (desligada: o Cloudflare bloqueia o Actions) |
+| 14 | Camada bruta: guardar as respostas das lojas para reprocessar o histórico | |
+| 15 | Alerta "voltou ao estoque" | |
+| 16 | Coletor genérico de JSON-LD (plano B para lojas sem API nem JSON próprio) | |
 | depois | Fast Shop (sondar de novo); Terabyte quando tiver PS5 em estoque; Pichau, Casas Bahia e Carrefour só se pararem de bloquear | |
 | depois | Gráfico no README (`docs/historico.png`, o `.gitignore` já libera) quando houver algumas semanas de histórico | |

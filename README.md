@@ -220,7 +220,7 @@ monitor-precos-ps5/
 
 ## Limitações conhecidas
 
-- **Poucas lojas.** Em sondagens de dezembro de 2026, Magazine Luiza, Casas Bahia e Carrefour responderam 403 (proteção contra robôs) e a Fast Shop respondeu 503; coletar delas exigiria burlar a proteção. A Magalu entra pela Americanas, onde vende como lojista. O Submarino saiu do ar e o Shoptime redireciona para a Americanas. A Terabyte permite robôs, mas estava sem nenhum PS5 em estoque, e sem estoque a página não mostra preço. Buscapé e Zoom bloqueiam assistentes de IA no `robots.txt`. A Amazon ficou de fora: a API de produtos só libera acesso a afiliados com vendas recentes, e os termos de uso proíbem robôs. O Mercado Livre exige um app aprovado, que ainda está em análise.
+- **Poucas lojas.** Em sondagens de dezembro de 2026, Magazine Luiza, Casas Bahia e Carrefour responderam 403 (proteção contra robôs) e a Fast Shop respondeu 503; coletar delas exigiria burlar a proteção. A Magalu entra pela Americanas, onde vende como lojista. O Submarino saiu do ar e o Shoptime redireciona para a Americanas. A Terabyte permite robôs, mas estava sem nenhum PS5 em estoque, e sem estoque a página não mostra preço. Buscapé e Zoom bloqueiam assistentes de IA no `robots.txt`. A Amazon ficou de fora: a API de produtos só libera acesso a afiliados com vendas recentes, e os termos de uso proíbem robôs. No Mercado Livre, a API oficial entrega o catálogo de produtos, mas não libera mais o preço de anúncios de outros vendedores: em dezembro de 2026, ela respondeu 403 tanto com token de aplicativo quanto com login de usuário.
 - **Sites mudam.** Se o KaBuM! ou a Pichau mudarem o JSON da página, ou a VTEX mudar a API, o coletor quebra. O formato da Pichau é interno do Next.js, o mais sujeito a mudar. A coleta fica com status `error` em `runs`, e o Actions marca falha se nenhuma loja funcionar. Os testes usam respostas salvas, então só pegam a mudança quando elas forem atualizadas.
 - **Pichau desligada.** O `robots.txt` da Pichau libera a página de consoles, e de uma conexão residencial ela abre normalmente. Mas, na primeira coleta no GitHub Actions, o Cloudflare da loja respondeu 403 aos servidores do GitHub. As outras lojas não foram afetadas (a coleta da Pichau ficou `blocked`), e a loja foi desligada no `config.toml` para não insistir depois do bloqueio. O coletor e os testes continuam no projeto, prontos para religar.
 - **Horário do GitHub Actions sem garantia.** O agendamento pode atrasar ou pular execuções em horários de pico, e o GitHub desliga agendamentos de repositórios públicos sem atividade há 60 dias. No começo deste projeto, o cron passou um dia sem disparar; a solução conhecida é trocar o minuto do cron e desligar e religar o workflow.
@@ -242,7 +242,9 @@ monitor-precos-ps5/
 
 ## Próximos passos
 
-- Coletor do Mercado Livre, quando o app for aprovado.
+- Guardar as respostas brutas das lojas, para reprocessar o histórico quando um coletor mudar.
+- Avisar quando um PS5 voltar ao estoque.
+- Coletor genérico que lê os dados estruturados (JSON-LD) das páginas de produto, como plano B para lojas sem API.
 - Sondar de novo Fast Shop, Casas Bahia e Carrefour, e a Terabyte quando voltar a ter PS5 em estoque.
 - Religar a Pichau se o Cloudflare deixar de bloquear o GitHub Actions.
 - Mostrar aqui o gráfico, quando o histórico tiver algumas semanas.
